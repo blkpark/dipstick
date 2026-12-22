@@ -128,6 +128,8 @@ struct SubscriptionBlock: View {
     let sub: Subscription
     let strings: [String: String]
     let onPick: (String) -> Void
+    let onLogin: (Login) -> Void
+    let signingIn: Bool
     let onCodex: (String) -> Void
 
     var body: some View {
@@ -156,6 +158,19 @@ struct SubscriptionBlock: View {
                     .font(.dsCaption)
                     .foregroundStyle(stateColor(reserve.state))
                     .padding(.top, 2)
+            }
+            if let login = sub.login, login.needed || login.daysLeft != nil {
+                HStack(spacing: 6) {
+                    if login.needed {
+                        Label(signingIn ? (strings["loginWaiting"] ?? "waiting for sign-in")
+                                        : (strings["loginNeeded"] ?? "Login expired"),
+                              systemImage: "person.crop.circle.badge.exclamationmark")
+                            .font(.dsCaption).foregroundStyle(stateColor("LOW"))
+                    }
+                    Button(strings["login"] ?? "Sign in…") { onLogin(login) }
+                        .controlSize(.small)
+                }
+                .padding(.vertical, 2)
             }
             if !sub.note.isEmpty {
                 Text(sub.note).font(.dsCaption).foregroundStyle(.tertiary)
@@ -195,6 +210,8 @@ struct PanelView: View {
     let lastSync: Date?
     let lastSyncFailed: Bool
     let onPick: (String) -> Void
+    let onLogin: (Login) -> Void
+    let signingIn: Bool
     let onCodex: (String) -> Void
     let onMode: (String) -> Void
     let onBarWindow: (String) -> Void
@@ -327,7 +344,8 @@ struct PanelView: View {
                 SectionHeader(title: strings["subscriptions"] ?? "subscriptions")
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(snap.subscriptions.enumerated()), id: \.offset) { _, sub in
-                        SubscriptionBlock(sub: sub, strings: strings, onPick: onPick, onCodex: onCodex)
+                        SubscriptionBlock(sub: sub, strings: strings, onPick: onPick,
+                                          onLogin: onLogin, signingIn: signingIn, onCodex: onCodex)
                     }
                 }
 

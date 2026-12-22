@@ -40,6 +40,15 @@ struct Subscription: Decodable {
     let note: String
     /// Optional so a snapshot from an older CLI still decodes.
     let credits: Credits?
+    let login: Login?
+}
+
+/// Sign-in state. `needed` means the figures are frozen until someone signs in.
+struct Login: Decodable {
+    let id: String
+    let needed: Bool
+    let daysLeft: Int?
+    let command: String
 }
 
 struct Credits: Decodable {
@@ -110,7 +119,8 @@ func compactCount(_ v: Double) -> String {
     return "\(Int(v.rounded(.down)))"
 }
 
-func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, appearance: NSAppearance?) -> NSImage {
+func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginText: String,
+                  appearance: NSAppearance?) -> NSImage {
     // Three variants rendered side by side against the system readouts settled
     // this: the plain sans at semibold matches them exactly, where SF Mono's
     // mechanical glyphs read as heavier than they are and a condensed regular
@@ -134,7 +144,10 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, appeara
     var columns: [Column] = []
 
     for sub in subs {
-        guard let win = bindingWindow(sub, prefer: prefer) else { continue }
+        // A frozen figure is worse than none: it reads as current.
+        let signIn = sub.login?.needed == true
+        let win = bindingWindow(sub, prefer: prefer)
+        guard signIn || win != nil else { continue }
         // One figure per column. The dot and the countdown that used to sit here
         // made three things compete in 22 points; the panel has room for both.
         // Pinned mode means this one pool takes every launch; the label says so
@@ -154,10 +167,12 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, appeara
         // Colour is reserved for trouble. TIGHT is still workable, so only LOW and
         // BLOCKED break monochrome -- a tint in the menu bar then always means
         // something needs attention rather than being decoration.
-        let alarming = ["LOW", "BLOCKED"].contains(win.state)
-        let tint = alarming ? colour(for: win.state) : NSColor.labelColor
+        let state = signIn ? "LOW" : (win?.state ?? "")
+        let alarming = ["LOW", "BLOCKED"].contains(state)
+        let tint = alarming ? colour(for: state) : NSColor.labelColor
         let value = NSAttributedString(
-            string: "\(Int(win.remaining.rounded()))%" + creditSuffix(sub),
+            string: signIn ? loginText
+                : "\(Int((win?.remaining ?? 0).rounded()))%" + creditSuffix(sub),
             attributes: [.font: valueFont, .foregroundColor: tint])
         let nameBlock = name.size().width
             + (pin.map { $0.size().width + pinPadX * 2 + pinGap } ?? 0)
@@ -299,6 +314,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // so launching the app into an already-low pool stays quiet -- the alert is
     // for the moment things change, not for the standing situation.
     var lastStates: [String: String] = [:]
+    var lastLogin: [String: String] = [:]
+    var loginTimer: Timer?
+    var signInUntil: Date?
     var alertsOn: Bool {
         get { UserDefaults.standard.object(forKey: "alerts") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "alerts") }
@@ -345,6 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.lastSyncFailed = (snap == nil)
                 if let snap {
                     self.notifyTransitions(snap)
+                    self.notifyLogin(snap)
                     self.snapshot = snap    // a failed run keeps the last good numbers
                     self.lastSync = Date()
                 }
@@ -398,6 +417,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastStates = seen
     }
 
+    /// Alerts when a sign-in runs out, is about to, or has just been done --
+    /// each once. While one is needed the app looks again every few seconds
+    /// after the button, every minute otherwise, so finishing the sign-in
+    /// anywhere (this button or a terminal) shows up without a manual refresh.
+    private func notifyLogin(_ snap: Snapshot) {
+        var waiting = false
+        for sub in snap.subscriptions {
+            guard let login = sub.login else { continue }
+            let state = login.needed ? "needed" : login.daysLeft != nil ? "soon" : "ok"
+            let prev = lastLogin[login.id]
+            lastLogin[login.id] = state
+            if login.needed { waiting = true }
+            guard alertsOn, prev != state else { continue }
+            let text: (String, String)?
+            switch state {
+            case "needed": text = ("loginNeeded", "notifLoginBody")
+            case _ where prev == "needed": text = ("notifLoginDoneTitle", "notifLoginDoneBody")
+            case "soon": text = ("notifLoginSoonTitle", "notifLoginSoonBody")
+            default: text = nil
+            }
+            guard let text else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = snap.strings[text.0] ?? sub.sub
+            content.body = (snap.strings[text.1] ?? "{sub}")
+                .replacingOccurrences(of: "{sub}", with: sub.sub)
+                .replacingOccurrences(of: "{days}", with: String(login.daysLeft ?? 0))
+            UNUserNotificationCenter.current().add(UNNotificationRequest(
+                identifier: "dipstick-login-\(login.id)", content: content, trigger: nil))
+        }
+        if !waiting { signInUntil = nil }
+        loginTimer?.invalidate()
+        loginTimer = nil
+        guard waiting, snapshotDir == nil else { return }
+        let active = signInUntil.map { $0 > Date() } ?? false
+        loginTimer = Timer.scheduledTimer(withTimeInterval: active ? 5 : 60, repeats: false) { [weak self] _ in
+            self?.refresh()
+        }
+    }
+
+    /// Runs the vendor's own sign-in in Terminal. The browser approval and any
+    /// code are the user's to give; the app only opens the door and watches.
+    func signIn(_ login: Login) {
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("dipstick-login.command")
+        let body = """
+        #!/bin/zsh
+        export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        \(login.command)
+        """
+        do {
+            try body.write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        } catch { return }
+        NSWorkspace.shared.open(script)
+        signInUntil = Date().addingTimeInterval(600)
+        refresh()
+    }
+
     private func repaint() {
         updateTitle()
         if popover.isShown {
@@ -411,7 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the pool whose floor matters most here.
     func orderedSubs(_ snap: Snapshot) -> [Subscription] {
         let bar = snap.barWindow
-        let withData = snap.subscriptions.filter { !$0.windows.isEmpty }
+        let withData = snap.subscriptions.filter { !$0.windows.isEmpty || $0.login?.needed == true }
         return withData.filter(\.isMain)
             + withData.filter { !$0.isMain }
                 .sorted { (bindingWindow($0, prefer: bar)?.remaining ?? 101)
@@ -433,7 +509,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let ordered = orderedSubs(snap)
         button.title = ""
         button.image = renderStatus(ordered, pinned: snap.mainMode == "pinned",
-                                    prefer: bar, appearance: button.effectiveAppearance)
+                                    prefer: bar, loginText: snap.strings["loginShort"] ?? "sign in",
+                                    appearance: button.effectiveAppearance)
         button.toolTip = nil      // the click panel carries the detail; see above
     }
 
@@ -497,7 +574,7 @@ extension AppDelegate {
                                     isMain: s.isMain, codexActive: s.codexActive,
                                     selectable: s.selectable,
                                     reserve: s.reserve, windows: s.windows, note: s.note,
-                                    credits: s.credits)
+                                    credits: s.credits, login: s.login)
             },
             runningCodex: raw.runningCodex, mainMode: raw.mainMode,
             barWindow: raw.barWindow, nextLaunch: raw.nextLaunch, strings: raw.strings)
@@ -508,7 +585,8 @@ extension AppDelegate {
         let out = URL(fileURLWithPath: dir)
 
         let barImage = renderStatus(orderedSubs(snap), pinned: snap.mainMode == "pinned",
-                                    prefer: snap.barWindow, appearance: dark)
+                                    prefer: snap.barWindow, loginText: snap.strings["loginShort"] ?? "sign in",
+                                    appearance: dark)
         writePNG(barImage, scale: 2, to: out.appendingPathComponent("bar.png"))
 
         // The panel view renders offscreen inside a borderless window: SwiftUI
@@ -562,6 +640,8 @@ extension AppDelegate {
                 CLI.run(["--set-main", key])
                 self?.refresh()
             },
+            onLogin: { [weak self] login in self?.signIn(login) },
+            signingIn: signInUntil.map { $0 > Date() } ?? false,
             onCodex: { [weak self] key in
                 CLI.run(["--set-codex", key])
                 self?.refresh()

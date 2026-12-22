@@ -134,8 +134,10 @@ its own snapshot over the others: if the snapshot is older than the last
 rotation, its refresh token is already dead, and without the hand-off every
 reader would be logged out again after each restore. If a refresh does fail,
 the last good reading stays on the card, graded STALE, with the reason beside
-it. Only a reading that says *logged out* needs you: `claude auth login`
-restores it.
+it. When a login does run out, the menu bar shows *sign in* instead of a frozen
+figure, a notification goes out, and the card gets a button that runs
+`claude auth login` in Terminal. Finish it there or anywhere else and the card
+goes live by itself. You are also told three days ahead.
 
 ## Use
 
