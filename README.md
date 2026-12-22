@@ -45,7 +45,7 @@ quota.
 |---|---|---|
 | Codex | `account/rateLimits/read` on the CLI's own `app-server`, per account; session rollouts as fallback and for token history | none — local RPC |
 | Claude Code | `GET /api/oauth/usage`, the endpoint the CLI itself uses | none — metering only |
-| Antigravity | `RetrieveUserQuotaSummary` on the local RPC of the desktop app's language server (or an `agy` CLI older than 1.4.3, which did not guard its port); the last reading is kept when neither answers | none — localhost |
+| Antigravity | `agy usage --json`, the CLI's own quota report (agy 1.6+, signed in); the last reading is kept when it fails | none — no model call |
 | OpenCode | OpenRouter key metering endpoint + read-only local Zen message history | none — metering/files |
 | ZCode (Z.ai GLM coding plan) | the entitlement snapshot the app caches in its Local Storage | none — local file |
 
@@ -61,7 +61,7 @@ orchestrator — dipstick reads whatever is installed and skips the rest:
 |---|---|---|
 | Claude Code | its OAuth usage endpoint (login keychain) | card simply not shown |
 | Codex CLI | its `app-server` (and `~/.codex` session rollouts) | 〃 |
-| Antigravity | the running `agy` or desktop app's local RPC | 〃 |
+| Antigravity | `agy usage` | 〃 |
 | ZCode | the app's cached entitlement snapshot, including no-plan state | 〃 |
 | OpenCode | local auth and message database | 〃 |
 
