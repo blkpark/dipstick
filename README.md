@@ -28,7 +28,7 @@ until you say otherwise. Details in
 friends are optional, and dipstick composes with them if you already run one
 ([With Orca](#with-orca-or-any-multi-account-wrapper)).
 
-<img src="assets/screenshot.png" width="620" alt="Menu bar showing three subscriptions, with the panel open below it">
+<img src="assets/screenshot.png" width="620" alt="Menu bar with system gauges and three subscriptions; below, the CPU panel and the subscription panel">
 
 Each subscription read at once, each with its own login. The bar carries one
 figure apiece; the panel opens on click with every window, the pace surplus, the
@@ -175,7 +175,7 @@ $(dipstick --main-cmd) "$(cat prompt.txt)"
 
 ## This Mac, too
 
-CPU, GPU, memory, disk, network and battery sit in the menu bar next to the
+CPU, GPU, GPU memory, RAM, disk, network and battery sit in the menu bar next to the
 quota, one item each. Click one for its panel: history (5 minutes, 1 hour, 24
 hours), details and the busiest processes. The **System** row in the main panel
 turns each item on or off; CPU, RAM, SSD and NET start on.
@@ -186,10 +186,15 @@ turns each item on or off; CPU, RAM, SSD and NET start on.
 | RAM | app, wired, compressed, swap, the kernel's own pressure level |
 | SSD | free space, read/write rate, totals since start-up, temperature |
 | NET | up/down rate, totals since start-up, latency, connectivity, addresses |
+| GMEM | memory the GPU is using against the ceiling macOS recommends, and what is left of RAM |
 | GPU, BAT | use and temperature; charge, health and cycles |
 
 - Disk space counts what is free now. Finder and some monitors add what macOS
   could purge, so they show more.
+- Apple silicon has no separate video memory. GMEM is the share of RAM the GPU
+  is working in, which is what a local model fills. The ceiling is not reserved:
+  with little RAM free, less will fit. It does not appear on Macs with a separate
+  graphics card.
 - Graphs live in memory and start over when the app restarts.
 - Temperature and clock come from interfaces Apple does not document. Where a
   chip or macOS version lacks them, the figure is a dash. The clock and the

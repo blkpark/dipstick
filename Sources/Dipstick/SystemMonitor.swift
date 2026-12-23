@@ -5,7 +5,7 @@ import Network
 import SwiftUI
 
 enum Metric: String, CaseIterable, Identifiable {
-    case cpu, gpu, ram, ssd, net, bat
+    case cpu, gpu, gmem, ram, ssd, net, bat
     var id: String { rawValue }
     var label: String { rawValue.uppercased() }
     static let barDefault: Set<Metric> = [.cpu, .ram, .ssd, .net]
@@ -143,6 +143,7 @@ final class SystemMonitor: ObservableObject {
             switch m {
             case .cpu: v = r.cpu.map { _ in Rates(a: r.system, b: r.user) }
             case .gpu: v = r.gpu.map { Rates(a: $0) }
+            case .gmem: v = r.gpuMemUsed.map { Rates(a: $0) }
             case .ram: v = Rates(a: r.mem)
             case .ssd: v = Rates(a: r.disk.b, b: r.disk.a)      // out over in, as the network graph
             case .net: v = r.net
@@ -155,7 +156,7 @@ final class SystemMonitor: ObservableObject {
     }
 
     func has(_ m: Metric) -> Bool {
-        m == .gpu ? now.gpu != nil : m == .bat ? now.battery != nil : true
+        m == .gpu ? now.gpu != nil : m == .gmem ? now.gpuMem != nil : m == .bat ? now.battery != nil : true
     }
 
     var latency: Double? { pings.last ?? nil }
@@ -178,7 +179,7 @@ final class SystemMonitor: ObservableObject {
             case .ssd: temp = self.thermometer.disk; rows = self.topDisk()
             case .ram: rows = self.topMemory()
             case .net: rows = self.topNetwork()
-            case .gpu: temp = self.thermometer.gpu
+            case .gpu, .gmem: temp = self.thermometer.gpu
             case .bat: temp = self.thermometer.battery
             }
             DispatchQueue.main.async {
@@ -301,6 +302,9 @@ func rate(_ v: Double) -> String { v < 1000 ? "\(v < 1 ? 0 : 1) KB/s" : bytes(v)
 /// same thing. CPU and GPU never alarm: a busy build is not a problem.
 func systemState(_ m: Metric, _ r: SystemReading) -> String {
     switch m {
+    case .gmem:
+        let v = r.gpuMemUsed ?? 0
+        return v >= 95 ? "BLOCKED" : v >= 85 ? "LOW" : "GO"
     case .ram: return r.pressure >= 4 ? "BLOCKED" : r.pressure >= 2 ? "LOW" : "GO"
     case .ssd: return r.diskUsed >= 95 ? "BLOCKED" : r.diskUsed >= 90 ? "LOW" : "GO"
     case .bat:
@@ -314,6 +318,7 @@ func systemPercent(_ m: Metric, _ r: SystemReading) -> Double? {
     switch m {
     case .cpu: return r.cpu
     case .gpu: return r.gpu
+    case .gmem: return r.gpuMemUsed
     case .ram: return r.mem
     case .ssd: return r.diskUsed
     case .bat: return r.battery

@@ -110,7 +110,7 @@ struct SystemPanel: View {
             Graph(points: monitor.span == .live ? h.recent : h.minutes, slots: monitor.span.slots,
                   kind: metric == .net || metric == .ssd ? .mirrored : .stacked)
             details
-            if metric != .gpu && metric != .bat && !monitor.masked { processes }
+            if ![.gpu, .gmem, .bat].contains(metric) && !monitor.masked { processes }
         }
         .padding(14)
         .frame(width: 300)
@@ -120,6 +120,7 @@ struct SystemPanel: View {
         switch metric {
         case .cpu: return "CPU"
         case .gpu: return "GPU"
+        case .gmem: return t("GPU 메모리", "GPU Memory")
         case .ram: return t("메모리", "Memory")
         case .ssd: return t("디스크", "Disk")
         case .net: return t("네트워크", "Network")
@@ -131,6 +132,7 @@ struct SystemPanel: View {
         switch metric {
         case .cpu: return "cpu"
         case .gpu: return "display"
+        case .gmem: return "square.stack.3d.up"
         case .ram: return "memorychip"
         case .ssd: return "internaldrive"
         case .net: return "network"
@@ -151,6 +153,12 @@ struct SystemPanel: View {
         case .gpu:
             head([(r.gpu ?? 0, .dsCool)], r.gpu) {
                 fact(monitor.temperature.map { String(format: "%.0f°C", $0) }, t("온도", "Temperature"))
+            }
+        case .gmem:
+            head([(r.gpuMemUsed ?? 0, .dsCool)], r.gpuMemUsed) {
+                fact(r.gpuMem.map { bytes($0, 1024) }, t("사용 중", "In use"))
+                fact(bytes(r.gpuMemHeld, 1024), t("할당됨", "Allocated"))
+                fact(bytes(r.gpuMemMax, 1024), t("권장 최대", "Recommended max"))
             }
         case .ram:
             let k = 100 / max(1, r.memTotal)
@@ -276,6 +284,7 @@ struct SystemPanel: View {
             row(t("고정", "Wired"), bytes(r.wired, 1024), .dsWarm)
             row(t("압축", "Compressed"), bytes(r.compressed, 1024), .dsThird)
             row(t("남음", "Free"), bytes(max(0, r.memTotal - r.memUsed), 1024), .gray)
+            if let v = r.gpuMem { row(t("GPU가 쓰는 메모리", "Used by the GPU"), bytes(v, 1024)) }
             row(t("메모리 압력", "Memory pressure"),
                 r.pressure >= 4 ? t("위험", "Critical") : r.pressure >= 2 ? t("경고", "Warning") : t("정상", "Normal"))
         case .ssd:
@@ -299,7 +308,17 @@ struct SystemPanel: View {
             if let v = r.batteryCycles { row(t("충전 횟수", "Cycles"), "\(v)") }
             if let v = monitor.temperature { row(t("온도", "Temperature"), String(format: "%.0f°C", v)) }
         case .gpu:
-            EmptyView()
+            if let v = r.gpuMem {
+                section(t("상세", "Details"))
+                row(t("GPU 메모리", "GPU memory"), bytes(v, 1024) + " / " + bytes(r.gpuMemMax, 1024))
+            }
+        case .gmem:
+            section(t("통합 메모리", "Unified memory"))
+            row(t("전체", "Total"), bytes(r.memTotal, 1024))
+            row(t("전체 사용 중", "In use, all"), bytes(r.memUsed, 1024))
+            row(t("남음", "Free"), bytes(max(0, r.memTotal - r.memUsed), 1024))
+            row(t("GPU 사용률", "GPU load"), r.gpu.map(pct) ?? "–")
+            if let c = monitor.temperature { row(t("GPU 온도", "GPU temperature"), String(format: "%.0f°C", c)) }
         }
     }
 

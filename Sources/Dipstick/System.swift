@@ -8,6 +8,7 @@ import AppKit
 import Darwin
 import IOKit
 import IOKit.ps
+import Metal
 import SystemConfiguration
 
 // MARK: - Reading the machine
@@ -20,6 +21,7 @@ struct SystemReading {
     var cores: [Double] = []
     var load: [Double] = [0, 0, 0]
     var gpu: Double?
+    var gpuMem: Double?, gpuMemHeld = 0.0, gpuMemMax = 0.0
     var memUsed = 0.0, memTotal = 0.0, swapUsed = 0.0
     var wired = 0.0, compressed = 0.0, memLevel: Double?
     var pressure = 1                 // kernel's own verdict: 1 normal, 2 warning, 4 critical
@@ -31,6 +33,7 @@ struct SystemReading {
     var batteryMinutes: Int?, batteryHealth: Double?, batteryCycles: Int?
 
     var app: Double { max(0, memUsed - wired - compressed) }
+    var gpuMemUsed: Double? { gpuMem.flatMap { gpuMemMax > 0 ? min(100, $0 / gpuMemMax * 100) : nil } }
     var mem: Double { memTotal > 0 ? memUsed / memTotal * 100 : 0 }
     var diskUsed: Double { diskTotal > 0 ? (1 - diskFree / diskTotal) * 100 : 0 }
 }
@@ -50,7 +53,7 @@ final class SystemReader {
         let t = ProcessInfo.processInfo.systemUptime
         readCPU(&r)
         readMemory(&r)
-        r.gpu = gpuBusy()
+        readGPU(&r)
         readCapacity(&r, t)
         if let (rd, wr) = diskCounters() {
             if let p = io { r.disk = Rates(a: rate(rd, p.read, t - p.at), b: rate(wr, p.written, t - p.at)) }
@@ -165,13 +168,24 @@ final class SystemReader {
         }
     }
 
-    private func gpuBusy() -> Double? {
-        var best: Double?
+    /// Apple silicon has no video memory of its own: the GPU works in RAM, up to
+    /// a ceiling macOS sets. On a Mac with a separate card this stays empty.
+    private let gpuCeiling: Double? = {
+        guard let d = MTLCreateSystemDefaultDevice(), d.hasUnifiedMemory, d.recommendedMaxWorkingSetSize > 0 else { return nil }
+        return Double(d.recommendedMaxWorkingSetSize)
+    }()
+
+    private func readGPU(_ r: inout SystemReading) {
         services("IOAccelerator") { d in
-            if let s = d["PerformanceStatistics"] as? [String: Any],
-               let v = (s["Device Utilization %"] as? NSNumber)?.doubleValue { best = max(best ?? 0, v) }
+            guard let s = d["PerformanceStatistics"] as? [String: Any] else { return }
+            func num(_ k: String) -> Double? { (s[k] as? NSNumber)?.doubleValue }
+            if let v = num("Device Utilization %") { r.gpu = min(100, max(r.gpu ?? 0, v)) }
+            if gpuCeiling != nil, let v = num("In use system memory") {
+                r.gpuMem = (r.gpuMem ?? 0) + v
+                r.gpuMemHeld += num("Alloc system memory") ?? v
+            }
         }
-        return best.map { min(100, $0) }
+        r.gpuMemMax = gpuCeiling ?? 0
     }
 
     private func diskCounters() -> (Double, Double)? {

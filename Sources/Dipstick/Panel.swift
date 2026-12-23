@@ -100,6 +100,7 @@ struct WindowRow: View {
                 Text(strings["binds"] ?? "binds")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(tint)
+                    .fixedSize()
                     .padding(.horizontal, 4).padding(.vertical, 1)
                     .background(tint.opacity(0.14), in: Capsule())
             }
@@ -140,7 +141,7 @@ struct SubscriptionBlock: View {
                     Text("MAIN")
                         .font(.system(size: 8.5, weight: .semibold)).kerning(0.5)
                         .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 4).padding(.vertical, 1)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
                         .overlay(RoundedRectangle(cornerRadius: 3)
                             .stroke(Color.accentColor, lineWidth: 1))
                 }
@@ -324,7 +325,7 @@ struct PanelView: View {
                 .padding(.top, 7)
 
                 // This Mac's own gauges: one menu bar item each, on or off.
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Text(strings["systemLabel"] ?? "System").font(.system(size: 11))
                     Spacer(minLength: 8)
                     ForEach(Metric.allCases) { m in
@@ -332,7 +333,8 @@ struct PanelView: View {
                         Button { onSystem(m) } label: {
                             Text(m.label).font(.system(size: 9.5, weight: on ? .semibold : .regular))
                                 .foregroundStyle(on ? Color.white : Color.secondary)
-                                .padding(.horizontal, 6).padding(.vertical, 2.5)
+                                .fixedSize()
+                                .padding(.horizontal, 5).padding(.vertical, 2.5)
                                 .background(on ? Color.accentColor : Color.secondary.opacity(0.18),
                                             in: RoundedRectangle(cornerRadius: 4))
                         }

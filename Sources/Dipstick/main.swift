@@ -341,7 +341,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
-        if snapshotDir == nil { system.apply() }
+        // Taking pictures is no second app: no items in the bar, one read only.
+        guard snapshotDir == nil else {
+            NSStatusBar.system.removeStatusItem(item)
+            return refresh()
+        }
+        system.apply()
         refresh()
         // Five minutes: the Claude endpoint rate-limits polling and the CLI caches
         // its response for the same interval, so anything faster only burns CPU.
@@ -611,7 +616,10 @@ extension AppDelegate {
             hosting.cacheDisplay(in: hosting.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?
                 .write(to: out.appendingPathComponent("panel.png"))
-            self.saveSystemSnapshots(to: out, win)
+            // DIPSTICK_WARMUP=300 fills the five-minute graphs before the picture.
+            self.system.monitor.start()
+            let warmup = Double(ProcessInfo.processInfo.environment["DIPSTICK_WARMUP"] ?? "") ?? 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + warmup) { self.saveSystemSnapshots(to: out, win) }
         }
     }
 
