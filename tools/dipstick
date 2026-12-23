@@ -45,6 +45,7 @@ import sqlite3
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -404,6 +405,8 @@ def get_setting(db, key, default=""):
 
 
 def set_setting(db, key, value):
+    if get_setting(db, key, None) == str(value):
+        return                      # a commit is a disk flush; do not pay for a no-op
     db.execute("INSERT INTO settings(key,value) VALUES(?,?) "
                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
     db.commit()
@@ -451,6 +454,23 @@ INGEST_BUDGET = 96 * 1024 * 1024   # bytes of log a single run may read
 TOKEN_HISTORY_DAYS = 21            # keep a little past the widest window
 
 
+_ROLLOUTS = {}
+
+
+def rollouts(home):
+    """[(path, stat)] for every Codex session log under a home, listed once per
+    run: hundreds of day folders, and three readers want the same answer."""
+    if home not in _ROLLOUTS:
+        out = []
+        for f in glob.glob(os.path.join(home, "sessions", "*", "*", "*", "*.jsonl")):
+            try:
+                out.append((f, os.stat(f)))
+            except OSError:
+                continue
+        _ROLLOUTS[home] = out
+    return _ROLLOUTS[home]
+
+
 def ingest_tokens(db):
     """Fold new log bytes into the hourly token table.
 
@@ -475,24 +495,20 @@ def ingest_tokens(db):
     # gigabytes that nothing on screen would use.
     floor = (now - datetime.timedelta(days=TOKEN_HISTORY_DAYS)).timestamp()
 
-    def newest(paths):
-        out = []
-        for f in paths:
+    def newest(files):
+        return sorted((x for x in files if x[1].st_mtime >= floor),
+                      key=lambda x: x[1].st_mtime, reverse=True)
+
+    def claude_logs():
+        for f in glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")):
             try:
-                st = os.stat(f)
+                yield f, os.stat(f)
             except OSError:
                 continue
-            if st.st_mtime >= floor:
-                out.append((st.st_mtime, f))
-        return [f for _, f in sorted(out, reverse=True)]
 
-    for path in newest(glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl"))):
+    for path, st in newest(claude_logs()):
         if budget <= 0:
             break
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
         off, carry = marks.get(st.st_ino, (0, ""))
         if st.st_size < off:            # truncated or replaced: start over
             off, carry = 0, ""
@@ -529,21 +545,16 @@ def ingest_tokens(db):
     # Codex writes a running total per session, so the per-turn cost is the
     # delta between records -- last_token_usage is the same number but is absent
     # from older rollouts, and a delta works for both.
-    plan_of = {}
-    for home in codex_homes():
-        plan = None
-        for f in glob.glob(os.path.join(home, "sessions", "*", "*", "*", "*.jsonl")):
-            plan_of.setdefault(f, plan)
+    seen_ino = set()        # one log hardlinked into two homes is one log
     for home in codex_homes():
         if budget <= 0:
             break
-        for path in newest(glob.glob(os.path.join(home, "sessions", "*", "*", "*", "*.jsonl"))):
+        for path, st in newest(rollouts(home)):
             if budget <= 0:
                 break
-            try:
-                st = os.stat(path)
-            except OSError:
+            if st.st_ino in seen_ino:
                 continue
+            seen_ino.add(st.st_ino)
             off, carry = marks.get(st.st_ino, (0, ""))
             if st.st_size < off:
                 off, carry = 0, ""
@@ -1056,11 +1067,7 @@ def codex_scan_rows(db, live_total):
 
     fresh, best = [], {}
     for home in codex_homes():
-        for f in glob.glob(os.path.join(home, "sessions", "*", "*", "*", "*.jsonl")):
-            try:
-                st = os.stat(f)
-            except OSError:
-                continue
+        for f, st in rollouts(home):
             if datetime.datetime.fromtimestamp(st.st_mtime) < cutoff:
                 continue
             hit = cache.get(st.st_ino)          # hardlinked across homes; ino dedupes
@@ -1289,20 +1296,22 @@ def claude_propagate(cred):
 def _keychain_read(service):
     """(account, payload). payload is False on a read failure, "" when absent."""
     try:
-        find = subprocess.run(["security", "find-generic-password", "-g", "-s", service],
-                              capture_output=True, text=True, timeout=30)
+        find = subprocess.run(["security", "find-generic-password", "-s", service],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return "", False
     if find.returncode != 0:
         return "", ""
     account = ""
-    for line in find.stderr.splitlines() + find.stdout.splitlines():
+    for line in find.stdout.splitlines():
         if '"acct"' in line and '=' in line:
             account = line.split('=', 1)[1].strip().strip('"')
             break
     try:
         raw = subprocess.run(["security", "find-generic-password", "-w", "-s", service],
-                             capture_output=True, text=True, timeout=30)
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return account, False
     return account, (raw.stdout.strip() if raw.returncode == 0 else "")
@@ -1873,6 +1882,8 @@ def live_codex():
     except OSError:
         return counts
     for pid in pids:
+        # One at a time on purpose: given a list, ps walks every process on the
+        # machine, which costs thirty times as much.
         env = subprocess.run(["ps", "eww", "-o", "command=", "-p", pid],
                              capture_output=True, text=True).stdout
         m = re.search(r"CODEX_HOME=(\S+(?: \S+)*?)(?= [A-Z_]+=|$)", env)
@@ -1889,10 +1900,45 @@ def one_codex(db, rows):
             or r["sub"] == chosen]
 
 
+def at_once(jobs):
+    """Run each job(db) on its own thread and connection; results in order.
+
+    Every vendor is a wait on somebody else -- a server, a CLI, the keychain --
+    so a refresh should take as long as the slowest, not as long as the sum.
+    """
+    out, failed = [None] * len(jobs), []
+
+    def run(i, job):
+        try:
+            own = connect()
+            try:
+                out[i] = job(own)
+            finally:
+                own.close()
+        except Exception as e:
+            failed.append(e)
+
+    threads = [threading.Thread(target=run, args=(i, j)) for i, j in enumerate(jobs)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if failed:
+        raise failed[0]
+    return out
+
+
 def collect(db, every_codex=False, refresh_agy=True):
-    consumers = live_codex()
-    rows = (codex_rows(db, sum(consumers.values())) + claude_rows(db)
-            + agy_rows(db, refresh_agy) + zcode_rows() + opencode_rows(db))
+    _ROLLOUTS.clear()
+
+    def codex(own):
+        live = live_codex()
+        return live, codex_rows(own, sum(live.values()))
+
+    (consumers, codex_part), claude, agy, other = at_once([
+        codex, claude_rows, lambda own: agy_rows(own, refresh_agy),
+        lambda own: zcode_rows() + opencode_rows(own)])
+    rows = codex_part + claude + agy + other
     if not every_codex:
         rows = one_codex(db, rows)
     record_samples(db, rows)

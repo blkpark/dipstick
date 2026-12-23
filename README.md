@@ -195,12 +195,14 @@ turns each item on or off; CPU, RAM, SSD and NET start on.
   is working in, which is what a local model fills. The ceiling is not reserved:
   with little RAM free, less will fit. It does not appear on Macs with a separate
   graphics card.
+- Items that are off are not read at all, and nothing is read while the display
+  sleeps, so graphs only count time the screen was on.
 - Graphs live in memory and start over when the app restarts.
 - Temperature and clock come from interfaces Apple does not document. Where a
   chip or macOS version lacks them, the figure is a dash. The clock and the
   chip temperatures are Apple silicon only.
 - While NET is on, dipstick opens a TCP connection to `1.1.1.1` (Cloudflare)
-  every ten seconds to time it, and opening the NET panel asks the same host for
+  every thirty seconds to time it, and opening the NET panel asks the same host for
   your public IP. Turn NET off and neither happens. Nothing else is sent.
 
 ## Alerts

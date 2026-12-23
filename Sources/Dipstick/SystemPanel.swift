@@ -293,7 +293,7 @@ struct SystemPanel: View {
             row(t("켜진 뒤 쓰기", "Written since start"), bytes(r.diskTotals.b))
             if let c = monitor.temperature { row(t("온도", "Temperature"), String(format: "%.0f°C", c)) }
         case .net:
-            section(t("연결 기록 (15분)", "Connectivity (15 min)"))
+            section(t("연결 기록 (45분)", "Connectivity (45 min)"))
             cells
             section(t("상세", "Details"))
             row(t("켜진 뒤 업로드", "Uploaded since start"), bytes(r.netTotals.a), .dsWarm)

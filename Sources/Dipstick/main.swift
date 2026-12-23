@@ -617,6 +617,7 @@ extension AppDelegate {
             try? rep.representation(using: .png, properties: [:])?
                 .write(to: out.appendingPathComponent("panel.png"))
             // DIPSTICK_WARMUP=300 fills the five-minute graphs before the picture.
+            self.system.monitor.wanted = Set(Metric.allCases)
             self.system.monitor.start()
             let warmup = Double(ProcessInfo.processInfo.environment["DIPSTICK_WARMUP"] ?? "") ?? 0
             DispatchQueue.main.asyncAfter(deadline: .now() + warmup) { self.saveSystemSnapshots(to: out, win) }
@@ -627,6 +628,7 @@ extension AppDelegate {
     private func saveSystemSnapshots(to out: URL, _ win: NSWindow, _ rest: [Metric] = Metric.allCases) {
         guard let m = rest.first else { exit(0) }
         system.monitor.pinging = true
+        system.monitor.wanted = Set(Metric.allCases)
         system.monitor.masked = true
         system.monitor.start()
         system.monitor.watching = m

@@ -11,10 +11,10 @@ enum Metric: String, CaseIterable, Identifiable {
     static let barDefault: Set<Metric> = [.cpu, .ram, .ssd, .net]
 }
 
-/// Every two seconds for five minutes, then one average per minute for a day.
+/// Every three seconds for five minutes, then one average per minute for a day.
 /// In memory only: a restart starts the graphs over.
 struct History {
-    static let live = 150, day = 1440
+    static let live = 100, day = 1440
     private(set) var recent: [Rates] = []
     private(set) var minutes: [Rates] = []
     private var sum = Rates(), n = 0.0
@@ -23,7 +23,7 @@ struct History {
         recent.append(v)
         if recent.count > Self.live { recent.removeFirst() }
         sum.a += v.a; sum.b += v.b; n += 1
-        if n == 30 {
+        if n == 20 {
             minutes.append(Rates(a: sum.a / n, b: sum.b / n))
             if minutes.count > Self.day { minutes.removeFirst() }
             sum = Rates(); n = 0
@@ -74,7 +74,7 @@ final class SystemMonitor: ObservableObject {
     @Published private(set) var now = SystemReading()
     @Published private(set) var history: [Metric: History] = [:]
     @Published private(set) var top: [ProcessRow] = []
-    @Published private(set) var pings: [Double?] = []        // newest last, one per ten seconds
+    @Published private(set) var pings: [Double?] = []        // newest last, one per thirty seconds
     @Published private(set) var temperature: Double?
     @Published private(set) var clock = Clock()
     @Published private(set) var link = Link()
@@ -91,9 +91,11 @@ final class SystemMonitor: ObservableObject {
             top = []; previous = [:]; temperature = nil
             guard let m = watching else { return }
             if m == .net { link = Link.current(); lookUpAddress() }
+            sample()
             loadDetail()
         }
     }
+    var wanted: Set<Metric> = []     // the items in the bar
     var pinging = false               // only while the network item is in use
 
     static let cells = 90
@@ -108,8 +110,8 @@ final class SystemMonitor: ObservableObject {
     func start() {
         guard timer == nil else { return }
         sample()
-        let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.sample() }
-        t.tolerance = 0.3
+        let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.sample() }
+        t.tolerance = 1                 // lets the system batch wake-ups
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -120,7 +122,7 @@ final class SystemMonitor: ObservableObject {
     /// and the menu bar must not wait for it.
     private func sample() {
         beat += 1
-        if pinging && beat % 5 == 1 {
+        if pinging && beat % 10 == 1 {
             pinger.ping { [weak self] ms in
                 guard let self else { return }
                 self.pings.append(ms)
@@ -129,12 +131,13 @@ final class SystemMonitor: ObservableObject {
         }
         guard !sampling else { return }
         sampling = true
+        let want = wanted, open = watching
         work.async { [weak self] in
             guard let self else { return }
-            let r = self.reader.read()
+            let r = self.reader.read(want, open: open)
             DispatchQueue.main.async { self.sampling = false; self.take(r) }
         }
-        if watching != nil && beat % 2 == 0 { loadDetail() }
+        if watching != nil { loadDetail() }
     }
 
     private func take(_ r: SystemReading) {
@@ -153,10 +156,6 @@ final class SystemMonitor: ObservableObject {
         }
         now = r
         onSample?()
-    }
-
-    func has(_ m: Metric) -> Bool {
-        m == .gpu ? now.gpu != nil : m == .gmem ? now.gpuMem != nil : m == .bat ? now.battery != nil : true
     }
 
     var latency: Double? { pings.last ?? nil }
@@ -328,6 +327,11 @@ func systemPercent(_ m: Metric, _ r: SystemReading) -> Double? {
 
 // MARK: - Menu bar
 
+/// What an item says. The picture is redrawn only when this changes.
+func systemText(_ m: Metric, _ r: SystemReading) -> [String] {
+    m == .net ? [rate(r.net.a), rate(r.net.b)] : [systemPercent(m, r).map { "\(Int($0.rounded()))%" } ?? "–", systemState(m, r)]
+}
+
 /// Same type and layout as the quota columns. The width is that of the widest
 /// possible text, so an item does not push its neighbours every two seconds.
 func renderSystem(_ m: Metric, _ r: SystemReading, appearance: NSAppearance?) -> NSImage {
@@ -367,6 +371,7 @@ func renderSystem(_ m: Metric, _ r: SystemReading, appearance: NSAppearance?) ->
 final class SystemItems: NSObject, NSPopoverDelegate {
     let monitor = SystemMonitor()
     private var items: [Metric: NSStatusItem] = [:]
+    private var drawn: [Metric: [String]] = [:]
     private lazy var popover: NSPopover = {
         let p = NSPopover()
         p.behavior = .transient
@@ -388,6 +393,7 @@ final class SystemItems: NSObject, NSPopoverDelegate {
             if monitor.watching == m { popover.performClose(nil) }
             NSStatusBar.system.removeStatusItem(item)
             items[m] = nil
+            drawn[m] = nil
         }
         // New items appear left of the old ones, hence the reverse order.
         for m in Metric.allCases.reversed() where want.contains(m) && items[m] == nil {
@@ -398,14 +404,31 @@ final class SystemItems: NSObject, NSPopoverDelegate {
             item.button?.setAccessibilityLabel(m.label)
             items[m] = item
         }
+        monitor.wanted = want
         monitor.pinging = want.contains(.net)
         monitor.onSample = { [weak self] in self?.paint() }
         if want.isEmpty { monitor.stop() } else { monitor.start(); paint() }
     }
 
+    override init() {
+        super.init()
+        // Nobody reads a dark screen.
+        let c = NSWorkspace.shared.notificationCenter
+        c.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.monitor.stop()
+        }
+        c.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.items.isEmpty else { return }
+            self.monitor.start()
+        }
+    }
+
     private func paint() {
         for (m, item) in items {
             guard let button = item.button else { continue }
+            let text = systemText(m, monitor.now) + [button.effectiveAppearance.name.rawValue]
+            guard drawn[m] != text else { continue }
+            drawn[m] = text
             button.image = renderSystem(m, monitor.now, appearance: button.effectiveAppearance)
         }
     }

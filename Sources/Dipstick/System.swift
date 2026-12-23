@@ -48,24 +48,27 @@ final class SystemReader {
     private var link: (at: TimeInterval, sent: Double, received: Double)?
     private var capacity: (at: TimeInterval, free: Double, total: Double)?
 
-    func read() -> SystemReading {
+    /// Reads only what is on show: `want` is the items in the bar, `open` the
+    /// panel being looked at. Registry reads cost the most, so they go first.
+    func read(_ want: Set<Metric>, open: Metric?) -> SystemReading {
+        let want = open.map { want.union([$0]) } ?? want
         var r = SystemReading()
         let t = ProcessInfo.processInfo.systemUptime
-        readCPU(&r)
+        if want.contains(.cpu) { readCPU(&r, cores: open == .cpu) }
         readMemory(&r)
-        readGPU(&r)
-        readCapacity(&r, t)
-        if let (rd, wr) = diskCounters() {
+        if want.contains(.gpu) || want.contains(.gmem) || open == .ram { readGPU(&r) }
+        if want.contains(.ssd) { readCapacity(&r, t) }
+        if want.contains(.ssd), let (rd, wr) = diskCounters() {
             if let p = io { r.disk = Rates(a: rate(rd, p.read, t - p.at), b: rate(wr, p.written, t - p.at)) }
             io = (t, rd, wr)
             r.diskTotals = Rates(a: rd, b: wr)
         }
-        if let (tx, rx) = networkCounters() {
+        if want.contains(.net), let (tx, rx) = networkCounters() {
             if let p = link { r.net = Rates(a: rate(tx, p.sent, t - p.at), b: rate(rx, p.received, t - p.at)) }
             link = (t, tx, rx)
             r.netTotals = Rates(a: tx, b: rx)
         }
-        readBattery(&r)
+        if want.contains(.bat) { readBattery(&r, detail: open == .bat) }
         return r
     }
 
@@ -74,7 +77,7 @@ final class SystemReader {
         dt > 0 && now >= before ? (now - before) / dt : 0
     }
 
-    private func readCPU(_ r: inout SystemReading) {
+    private func readCPU(_ r: inout SystemReading, cores: Bool) {
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.size / MemoryLayout<integer_t>.size)
         let ok = withUnsafeMutablePointer(to: &info) {
@@ -96,7 +99,7 @@ final class SystemReader {
         ticks = now
         var avg = [0.0, 0.0, 0.0]
         if getloadavg(&avg, 3) == 3 { r.load = avg }
-        readCores(&r)
+        if cores { readCores(&r) }
     }
 
     private func readCores(_ r: inout SystemReading) {
@@ -156,15 +159,18 @@ final class SystemReader {
         if let c = capacity { r.diskFree = c.free; r.diskTotal = c.total }
     }
 
-    func services(_ name: String, _ body: ([String: Any]) -> Void) {
+    /// The named properties only: copying a whole entry is most of the cost.
+    private func services(_ name: String, _ keys: [String], _ body: ([String: Any]) -> Void) {
         var it: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(name), &it) == KERN_SUCCESS else { return }
         defer { IOObjectRelease(it) }
         while case let s = IOIteratorNext(it), s != 0 {
             defer { IOObjectRelease(s) }
-            var props: Unmanaged<CFMutableDictionary>?
-            if IORegistryEntryCreateCFProperties(s, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-               let d = props?.takeRetainedValue() as? [String: Any] { body(d) }
+            var d: [String: Any] = [:]
+            for k in keys {
+                d[k] = IORegistryEntryCreateCFProperty(s, k as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            }
+            body(d)
         }
     }
 
@@ -176,7 +182,7 @@ final class SystemReader {
     }()
 
     private func readGPU(_ r: inout SystemReading) {
-        services("IOAccelerator") { d in
+        services("IOAccelerator", ["PerformanceStatistics"]) { d in
             guard let s = d["PerformanceStatistics"] as? [String: Any] else { return }
             func num(_ k: String) -> Double? { (s[k] as? NSNumber)?.doubleValue }
             if let v = num("Device Utilization %") { r.gpu = min(100, max(r.gpu ?? 0, v)) }
@@ -190,7 +196,7 @@ final class SystemReader {
 
     private func diskCounters() -> (Double, Double)? {
         var rd = 0.0, wr = 0.0, any = false
-        services("IOBlockStorageDriver") { d in
+        services("IOBlockStorageDriver", ["Statistics"]) { d in
             guard let s = d["Statistics"] as? [String: Any] else { return }
             any = true
             rd += (s["Bytes (Read)"] as? NSNumber)?.doubleValue ?? 0
@@ -225,7 +231,7 @@ final class SystemReader {
         return any ? (tx, rx) : nil
     }
 
-    private func readBattery(_ r: inout SystemReading) {
+    private func readBattery(_ r: inout SystemReading, detail: Bool) {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return }
         for ps in list {
@@ -238,8 +244,8 @@ final class SystemReader {
             let mins = d[r.charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey] as? Int
             r.batteryMinutes = mins.flatMap { $0 > 0 ? $0 : nil }
         }
-        guard r.battery != nil else { return }
-        services("AppleSmartBattery") { d in
+        guard detail, r.battery != nil else { return }
+        services("AppleSmartBattery", ["BatteryData", "CycleCount", "NominalChargeCapacity", "AppleRawMaxCapacity", "DesignCapacity"]) { d in
             let inner = d["BatteryData"] as? [String: Any] ?? [:]
             func num(_ k: String) -> Double? { ((d[k] ?? inner[k]) as? NSNumber)?.doubleValue }
             r.batteryCycles = num("CycleCount").map(Int.init)
