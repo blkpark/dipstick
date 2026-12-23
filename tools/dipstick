@@ -788,12 +788,18 @@ def record_samples(db, rows):
     record_credits(db, rows)
     db.executemany(
         "INSERT INTO samples(taken_at,sub,window,remaining,resets_at) VALUES(?,?,?,?,?)",
-        [(now.isoformat(timespec="seconds"), r["sub"], w["name"], w["remaining"],
+        [(now.isoformat(timespec="seconds"), r["sub"], sample_key(r.get("pool"), w), w["remaining"],
           w["resets"].isoformat() if w.get("resets") else None)
          for r in rows for w in r["windows"]])
     db.execute("DELETE FROM scanned WHERE mtime < ?", (time.time() - 30 * 86400,))
     db.execute("DELETE FROM samples WHERE taken_at < datetime('now','-30 days')")
     db.commit()
+
+
+def sample_key(pool, w):
+    """Two pools of one subscription both have a "7-day window"; filed under one
+    name, their readings alternate and look like a steady heavy burn."""
+    return f"{pool} · {w['name']}" if pool else w["name"]
 
 
 MIN_SPAN_H = 1.0    # below this the divisor is noise and the rate is meaningless
@@ -806,8 +812,8 @@ def burn_rate(db, sub, window, hours=48):
     """
     rows = db.execute(
         "SELECT taken_at, remaining FROM samples WHERE sub=? AND window=? "
-        "AND taken_at >= datetime('now', ?) ORDER BY taken_at",
-        (sub, window, f"-{hours} hours")).fetchall()
+        "AND taken_at >= ? ORDER BY taken_at",
+        (sub, window, (now - datetime.timedelta(hours=hours)).isoformat(timespec="seconds"))).fetchall()
     if len(rows) < 2:
         return None
     spent = 0.0
@@ -821,6 +827,35 @@ def burn_rate(db, sub, window, hours=48):
     span = (datetime.datetime.fromisoformat(rows[-1][0])
             - datetime.datetime.fromisoformat(rows[0][0])).total_seconds() / 3600
     return spent / span if span >= MIN_SPAN_H else None
+
+
+def runs_out(db, sub, pool, w):
+    """When this window empties if spending goes on as it has, or None when it
+    resets first. A day of history for the weekly window, so nights count; two
+    hours for the 5-hour one."""
+    left_h = hours_until(w["resets"]) if w.get("resets") else 0
+    if left_h <= 0 or w["remaining"] <= 0 or w["verdict"][0] == "STALE":
+        return None
+    hours = min(24.0, max(2.0, (w.get("minutes") or 0) / 300.0))
+    rate = burn_rate(db, sub, sample_key(pool, w), hours)
+    if not rate or w["remaining"] / rate >= left_h:
+        return None
+    return now + datetime.timedelta(hours=w["remaining"] / rate)
+
+
+def runs_out_text(at):
+    """No finer than the estimate deserves: the hour within a day or so, else the date."""
+    if at is None:
+        return None
+    at = (at + datetime.timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
+    days = (at.date() - now.date()).days
+    if LANG == "ko":
+        when = (f"{'오늘' if days == 0 else '내일'} {at.hour}시쯤" if days <= 1
+                else f"{at:%m-%d}({WEEKDAY[at.weekday()]})쯤")
+        return f"이 속도면 {when} 소진"
+    when = (f"{'today' if days == 0 else 'tomorrow'} around {at:%H:%M}" if days <= 1
+            else f"around {at:%a %b %d}")
+    return f"At this rate, empty {when}"
 
 
 # -------------------------------------------------------------- collectors
@@ -2218,7 +2253,7 @@ def render_text(db, rows, consumers):
                 print(f"  {r['pool']}")
             for w in r["windows"]:
                 state, why = w["verdict"]
-                rate = burn_rate(db, sub, w["name"])
+                rate = burn_rate(db, sub, sample_key(r.get("pool"), w))
                 sur = w.get("surplus")
                 print(f"    {w['name']}: " + L("잔량 ", "left ") + f"{w['remaining']:.0f}%"
                       + (f" ({sur:+.0f}%p)" if sur is not None else "")
@@ -2229,6 +2264,9 @@ def render_text(db, rows, consumers):
                     when, left = fmt_reset(w["resets"])
                     print("      " + L("회복 ", "resets ") + f"{when}  ({left})")
                 print(f"      -> {state}: {why}")
+                out = runs_out_text(runs_out(db, sub, r.get("pool"), w))
+                if out:
+                    print(f"      {out}")
             if r.get("note"):
                 print(f"    {r['note']}")
         ctext = credit_text(credit_view(db, sub, next((r["credit"] for r in group if r.get("credit")), None)))
@@ -2666,7 +2704,7 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                 p.append(f'<div class="pool">{esc(r["pool"])}</div>')
             for w in r["windows"]:
                 state, why = w["verdict"]
-                rate = burn_rate(db, sub, w["name"])
+                rate = burn_rate(db, sub, sample_key(r.get("pool"), w))
                 soon = is_imminent(w.get("resets"))
                 if w["resets"]:
                     when, left = fmt_reset(w["resets"])
@@ -2677,6 +2715,9 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                 else:
                     reset_row = ""
                 pace = (f'<div class="pace">{L("소모", "burn")} {rate:.1f}%p/h</div>' if rate else "")
+                out = runs_out_text(runs_out(db, sub, r.get("pool"), w))
+                if out:
+                    pace += f'<div class="pace">{esc(out)}</div>'
                 p.append(
                     f'<div class="win" data-s="{state}">'
                     f'<div class="win-head"><span class="win-name">{esc(w["name"])}'
@@ -3052,6 +3093,7 @@ def main(argv):
                           "resetsIn": (fmt_left((w["resets"] - now).total_seconds())
                                        if w["resets"] else ""),
                           "minutes": w.get("minutes"),
+                          "runsOut": runs_out_text(runs_out(db, sub, r.get("pool"), w)),
                           "imminent": is_imminent(w.get("resets")),
                           "binds": w is binding_window([w2 for r2 in g for w2 in r2["windows"]])}
                          for r in g for w in r["windows"]],

@@ -74,6 +74,8 @@ struct Window: Decodable {
     let imminent: Bool
     let binds: Bool
     let minutes: Double?
+    /// Set when, at the present rate, the window empties before it resets.
+    let runsOut: String?
 }
 
 struct Running: Decodable {
@@ -363,7 +365,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // closed, and it recovers on its own when the run finishes.
         item.button?.alphaValue = 0.5
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let data = CLI.run(["--json"])
+            // A README picture must not publish real usage: it reads example figures.
+            let demo = self?.snapshotDir == nil ? nil : ProcessInfo.processInfo.environment["DIPSTICK_DEMO"]
+            let data = demo.map { FileManager.default.contents(atPath: $0) } ?? CLI.run(["--json"])
             let snap = data.flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
             DispatchQueue.main.async {
                 guard let self else { return }

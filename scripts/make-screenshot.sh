@@ -1,8 +1,8 @@
 #!/bin/sh
 # Regenerates assets/screenshot.png: the app renders its own status-bar images,
-# main panel and CPU panel (real pixels, real data, accounts redacted) via `--snapshot`, then
-# they are composited into a Mac menu-bar frame. Takes over five minutes, so the
-# history graph is a real one; WARMUP=0 for a quick look. No screen-recording or
+# main panel and CPU panel via `--snapshot`, then they are composited into a Mac menu-bar frame. Takes over five minutes, so the
+# history graph is a real one. Subscriptions and figures are made up below: real
+# usage and credit do not belong in a public picture; WARMUP=0 for a quick look. No screen-recording or
 # accessibility permission involved.
 set -e
 cd "$(dirname "$0")/.."
@@ -11,7 +11,29 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 ./scripts/bundle.sh >/dev/null
-DIPSTICK_WARMUP="${WARMUP:-300}" ./build/Dipstick.app/Contents/MacOS/Dipstick --snapshot "$WORK"
+# Only the wording comes from the live CLI; every subscription is replaced.
+python3 tools/dipstick --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+def win(name, left, mins, resets, why, state="GO", binds=False, pool=None, out=None):
+    return dict(name=name, pool=pool, remaining=left, minutes=mins, resetsIn=resets, resetsAt=None,
+                why=why, state=state, binds=binds, imminent=False, runsOut=out)
+def sub(name, wins, main=False, credit=None):
+    return dict(sub=name, key=name.lower().replace(" ", "-"), account=name, isMain=main, selectable=name != "Antigravity",
+                windows=wins, note="", credits=credit)
+week, five = 10080, 300
+d["subscriptions"] = [
+    sub("Claude Max", [win("5시간 창", 82, five, "3시간 10분 후", "페이스 여유 +19%p"),
+                       win("7일 창", 64, week, "3일 5시간 후", "페이스 여유 +18%p", binds=True)], main=True),
+    sub("Codex Pro", [win("7일 창", 28, week, "4일 2시간 후", "페이스 초과 -30%p", "LOW", True,
+                          out="이 속도면 내일 15시쯤 소진")],
+        credit=dict(enabled=True, text="크레딧 잔여 1,000 · 오늘 0.00 · 이번 주 0.00")),
+    sub("Antigravity", [win("7일 창", 71, week, "2일 8시간 후", "페이스 여유 +38%p", binds=True, pool="Gemini 계열"),
+                        win("5시간 창", 95, five, "4시간 30분 후", "거의 그대로 남음", pool="Gemini 계열"),
+                        win("7일 창", 100, week, "", "여유", pool="Claude·GPT 계열")])]
+d.update(main="Claude Max", mainMode="weighted", barWindow="7d", nextLaunch="Claude Max", runningCodex=[], lang="ko")
+json.dump(d, sys.stdout)' > "$WORK/demo.json"
+DIPSTICK_DEMO="$WORK/demo.json" DIPSTICK_WARMUP="${WARMUP:-300}" ./build/Dipstick.app/Contents/MacOS/Dipstick --snapshot "$WORK"
 
 python3 - "$WORK" <<'PY'
 import base64, struct, sys, os

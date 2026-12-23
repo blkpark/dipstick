@@ -162,6 +162,9 @@ struct SubscriptionBlock: View {
                         .padding(.top, i == 0 ? 0 : 3)
                 }
                 WindowRow(window: win, strings: strings)
+                if let out = win.runsOut {
+                    Text(out).font(.system(size: 10)).foregroundStyle(.secondary)
+                }
             }
             if let reserve = sub.reserve, reserve.state != "GO" {
                 Label(reserve.text, systemImage: "exclamationmark.triangle.fill")

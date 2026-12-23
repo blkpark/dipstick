@@ -360,7 +360,9 @@ work by). dipstick only displays it; it does not act on it.
 Every reading also shows its **pace surplus**: how far it sits from where a
 perfectly even spend would have it (`94% (+4)` — the window just reset, so 94%
 is level pace, not headroom; 40% the day before a reset is plenty). A window with
-90% or more left is never marked tight. Verdicts are
+90% or more left is never marked tight. When recent spending would empty a window
+before it resets, the panel says when: *At this rate, empty tomorrow around 15:00*.
+The weekly window is judged on the last day, the 5-hour one on the last two hours. Verdicts are
 graded against this surplus, not against fixed percentages.
 
 `--main-cmd` picks the subscription a new launch should burn, in one of two modes

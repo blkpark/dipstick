@@ -143,6 +143,7 @@ def slim_window(w):
         "why": w.get("why"),
         "resets_at": w.get("resetsAt"),
         "resets_in": w.get("resetsIn"),
+        "runs_out": w.get("runsOut"),          # set only when it empties before the reset
         "resets_within_hour": w.get("imminent"),
         "binds": w.get("binds"),
     }
