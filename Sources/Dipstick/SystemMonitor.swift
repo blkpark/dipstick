@@ -1,0 +1,433 @@
+// Sampling, history and the menu bar items for the system gauges.
+
+import AppKit
+import Network
+import SwiftUI
+
+enum Metric: String, CaseIterable, Identifiable {
+    case cpu, gpu, ram, ssd, net, bat
+    var id: String { rawValue }
+    var label: String { rawValue.uppercased() }
+    static let barDefault: Set<Metric> = [.cpu, .ram, .ssd, .net]
+}
+
+/// Every two seconds for five minutes, then one average per minute for a day.
+/// In memory only: a restart starts the graphs over.
+struct History {
+    static let live = 150, day = 1440
+    private(set) var recent: [Rates] = []
+    private(set) var minutes: [Rates] = []
+    private var sum = Rates(), n = 0.0
+
+    mutating func add(_ v: Rates) {
+        recent.append(v)
+        if recent.count > Self.live { recent.removeFirst() }
+        sum.a += v.a; sum.b += v.b; n += 1
+        if n == 30 {
+            minutes.append(Rates(a: sum.a / n, b: sum.b / n))
+            if minutes.count > Self.day { minutes.removeFirst() }
+            sum = Rates(); n = 0
+        }
+    }
+}
+
+enum Span {
+    case live, hour, day
+    var slots: Int { self == .live ? History.live : self == .hour ? 60 : History.day }
+}
+
+struct ProcessRow: Identifiable {
+    let id: Int
+    let name: String
+    var values: [String]
+}
+
+/// Reachability of the wider internet, timed by a TCP handshake to a fixed
+/// address. No data is sent; the connection is closed as soon as it opens.
+final class Pinger {
+    static let host = "1.1.1.1"
+    private let queue = DispatchQueue(label: "dipstick.ping")
+
+    func ping(_ done: @escaping (Double?) -> Void) {
+        let c = NWConnection(host: NWEndpoint.Host(Self.host), port: 443, using: .tcp)
+        let start = DispatchTime.now()
+        var open = true
+        func finish(_ ms: Double?) {
+            guard open else { return }
+            open = false
+            c.cancel()
+            DispatchQueue.main.async { done(ms) }
+        }
+        c.stateUpdateHandler = { state in
+            switch state {
+            case .ready: finish(Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6)
+            case .failed: finish(nil)
+            default: break           // .waiting may still recover inside the deadline
+            }
+        }
+        c.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 3) { finish(nil) }
+    }
+}
+
+final class SystemMonitor: ObservableObject {
+    @Published private(set) var now = SystemReading()
+    @Published private(set) var history: [Metric: History] = [:]
+    @Published private(set) var top: [ProcessRow] = []
+    @Published private(set) var pings: [Double?] = []        // newest last, one per ten seconds
+    @Published private(set) var temperature: Double?
+    @Published private(set) var clock = Clock()
+    @Published private(set) var link = Link()
+    @Published private(set) var publicIP: String?
+    @Published var span: Span = .live
+    var ko = false
+    var masked = false                // a picture meant for sharing: no addresses, no process names
+    var onSample: (() -> Void)?
+
+    /// The open panel, if any. What is costly to read is read only for it.
+    var watching: Metric? {
+        didSet {
+            guard watching != oldValue else { return }
+            top = []; previous = [:]; temperature = nil
+            guard let m = watching else { return }
+            if m == .net { link = Link.current(); lookUpAddress() }
+            loadDetail()
+        }
+    }
+    var pinging = false               // only while the network item is in use
+
+    static let cells = 90
+    private let reader = SystemReader(), pinger = Pinger()
+    private lazy var thermometer = Thermometer()
+    private lazy var clocks = ClockReader()
+    private let work = DispatchQueue(label: "dipstick.system", qos: .utility)
+    private var timer: Timer?, beat = 0, loading = false, sampling = false
+    private var previous: [String: (at: TimeInterval, v: Rates)] = [:]
+    private var addressAt = Date.distantPast
+
+    func start() {
+        guard timer == nil else { return }
+        sample()
+        let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.sample() }
+        t.tolerance = 0.3
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func stop() { timer?.invalidate(); timer = nil }
+
+    /// Off the main thread: on a loaded machine the registry can take its time,
+    /// and the menu bar must not wait for it.
+    private func sample() {
+        beat += 1
+        if pinging && beat % 5 == 1 {
+            pinger.ping { [weak self] ms in
+                guard let self else { return }
+                self.pings.append(ms)
+                if self.pings.count > Self.cells { self.pings.removeFirst() }
+            }
+        }
+        guard !sampling else { return }
+        sampling = true
+        work.async { [weak self] in
+            guard let self else { return }
+            let r = self.reader.read()
+            DispatchQueue.main.async { self.sampling = false; self.take(r) }
+        }
+        if watching != nil && beat % 2 == 0 { loadDetail() }
+    }
+
+    private func take(_ r: SystemReading) {
+        for m in Metric.allCases {
+            let v: Rates?
+            switch m {
+            case .cpu: v = r.cpu.map { _ in Rates(a: r.system, b: r.user) }
+            case .gpu: v = r.gpu.map { Rates(a: $0) }
+            case .ram: v = Rates(a: r.mem)
+            case .ssd: v = Rates(a: r.disk.b, b: r.disk.a)      // out over in, as the network graph
+            case .net: v = r.net
+            case .bat: v = r.battery.map { Rates(a: $0) }
+            }
+            if let v { history[m, default: History()].add(v) }
+        }
+        now = r
+        onSample?()
+    }
+
+    func has(_ m: Metric) -> Bool {
+        m == .gpu ? now.gpu != nil : m == .bat ? now.battery != nil : true
+    }
+
+    var latency: Double? { pings.last ?? nil }
+    var jitter: Double? {
+        let v = pings.suffix(10).compactMap { $0 }
+        guard v.count > 1 else { return nil }
+        return zip(v.dropFirst(), v).map { abs($0 - $1) }.reduce(0, +) / Double(v.count - 1)
+    }
+
+    // MARK: detail for the open panel
+
+    private func loadDetail() {
+        guard !loading, let m = watching else { return }
+        loading = true
+        work.async { [weak self] in
+            guard let self else { return }
+            var temp: Double?, clock = Clock(), rows: [ProcessRow] = []
+            switch m {
+            case .cpu: temp = self.thermometer.cpu; clock = self.clocks.read(); rows = self.topCPU()
+            case .ssd: temp = self.thermometer.disk; rows = self.topDisk()
+            case .ram: rows = self.topMemory()
+            case .net: rows = self.topNetwork()
+            case .gpu: temp = self.thermometer.gpu
+            case .bat: temp = self.thermometer.battery
+            }
+            DispatchQueue.main.async {
+                self.loading = false
+                guard self.watching == m else { return self.loadDetail() }
+                self.temperature = temp
+                if m == .cpu, clock.performance != nil || clock.efficiency != nil { self.clock = clock }
+                if !rows.isEmpty { self.top = rows }
+            }
+        }
+    }
+
+    private static func run(_ path: String, _ args: [String]) -> [Substring] {
+        let task = Process(), pipe = Pipe()
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = args
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return [] }
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        task.waitUntilExit()
+        return out.split(separator: "\n")
+    }
+
+    private func topCPU() -> [ProcessRow] {
+        Self.run("/bin/ps", ["-Aceo", "pid=,pcpu=,comm=", "-r"]).prefix(8).compactMap { line in
+            let f = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard f.count == 3, let pid = Int(f[0]), let cpu = Double(f[1]) else { return nil }
+            return ProcessRow(id: pid, name: f[2].trimmingCharacters(in: .whitespaces), values: [String(format: "%.1f%%", cpu)])
+        }
+    }
+
+    /// Footprint and disk bytes of every process this user may inspect.
+    private func usage() -> [(pid: pid_t, info: rusage_info_v4)] {
+        var pids = [pid_t](repeating: 0, count: 8192)
+        let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        return pids.prefix(Int(max(0, n))).compactMap { pid in
+            var info = rusage_info_v4()
+            let ok = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+            }
+            return ok == 0 ? (pid, info) : nil
+        }
+    }
+
+    private func name(_ pid: pid_t) -> String {
+        var buf = [CChar](repeating: 0, count: 256)
+        proc_name(pid, &buf, 256)
+        return String(cString: buf)
+    }
+
+    private func topMemory() -> [ProcessRow] {
+        usage().sorted { $0.info.ri_phys_footprint > $1.info.ri_phys_footprint }.prefix(8).map {
+            ProcessRow(id: Int($0.pid), name: name($0.pid), values: [bytes(Double($0.info.ri_phys_footprint), 1024)])
+        }
+    }
+
+    /// Turns running totals into rates against the previous look.
+    private func rates(_ totals: [(key: String, v: Rates)]) -> [(key: String, v: Rates)] {
+        let t = ProcessInfo.processInfo.systemUptime
+        let before = DispatchQueue.main.sync { previous }
+        var next: [String: (at: TimeInterval, v: Rates)] = [:]
+        let out = totals.compactMap { k, v -> (key: String, v: Rates)? in
+            next[k] = (t, v)
+            guard let p = before[k], t > p.at, v.a >= p.v.a, v.b >= p.v.b else { return nil }
+            return (k, Rates(a: (v.a - p.v.a) / (t - p.at), b: (v.b - p.v.b) / (t - p.at)))
+        }
+        DispatchQueue.main.sync { previous = next }
+        return out.sorted { $0.v.a + $0.v.b > $1.v.a + $1.v.b }.filter { $0.v.a + $0.v.b >= 1 }
+    }
+
+    private func topDisk() -> [ProcessRow] {
+        rates(usage().map { (String($0.pid), Rates(a: Double($0.info.ri_diskio_bytesread), b: Double($0.info.ri_diskio_byteswritten))) })
+            .prefix(8).map { ProcessRow(id: Int($0.key) ?? 0, name: name(pid_t($0.key) ?? 0), values: [rate($0.v.a), rate($0.v.b)]) }
+    }
+
+    private func topNetwork() -> [ProcessRow] {
+        // "name.pid,bytes_in,bytes_out," per process, totals since it started.
+        let totals = Self.run("/usr/bin/nettop", ["-P", "-L", "1", "-x", "-n", "-J", "bytes_in,bytes_out"]).compactMap { line -> (key: String, v: Rates)? in
+            let f = line.split(separator: ",", omittingEmptySubsequences: false)
+            guard f.count >= 3, f[0].contains("."), let i = Double(f[1]), let o = Double(f[2]) else { return nil }
+            return (String(f[0]), Rates(a: i, b: o))
+        }
+        return rates(totals).prefix(8).map { k, v in
+            let dot = k.lastIndex(of: ".") ?? k.endIndex
+            return ProcessRow(id: Int(k[dot...].dropFirst()) ?? 0, name: String(k[..<dot]), values: [rate(v.a), rate(v.b)])
+        }
+    }
+
+    /// The address the internet sees, asked of the host the latency check already
+    /// talks to. Only when the network panel opens, at most every ten minutes.
+    private func lookUpAddress() {
+        guard Date().timeIntervalSince(addressAt) > 600 || publicIP == nil,
+              let url = URL(string: "https://\(Pinger.host)/cdn-cgi/trace") else { return }
+        addressAt = Date()
+        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 6)) { [weak self] data, _, _ in
+            let f = String(decoding: data ?? Data(), as: UTF8.self).split(separator: "\n").reduce(into: [String: String]()) {
+                let kv = $1.split(separator: "=", maxSplits: 1)
+                if kv.count == 2 { $0[String(kv[0])] = String(kv[1]) }
+            }
+            guard let ip = f["ip"] else { return }
+            let flag = (f["loc"] ?? "").unicodeScalars.compactMap { UnicodeScalar(127397 + $0.value) }.map(String.init).joined()
+            DispatchQueue.main.async { self?.publicIP = ip + (flag.isEmpty ? "" : " " + flag) }
+        }.resume()
+    }
+}
+
+// MARK: - Formatting
+
+func bytes(_ v: Double, _ base: Double = 1000) -> String {
+    var x = v, i = 0
+    let units = ["B", "KB", "MB", "GB", "TB"]
+    while x >= base, i < units.count - 1 { x /= base; i += 1 }
+    return String(format: i < 2 || x >= 100 ? "%.0f " : i > 2 && x < 10 ? "%.2f " : "%.1f ", x) + units[i]
+}
+
+func rate(_ v: Double) -> String { v < 1000 ? "\(v < 1 ? 0 : 1) KB/s" : bytes(v) + "/s" }
+
+/// GO/LOW/BLOCKED, in the quota readout's vocabulary so the colours mean the
+/// same thing. CPU and GPU never alarm: a busy build is not a problem.
+func systemState(_ m: Metric, _ r: SystemReading) -> String {
+    switch m {
+    case .ram: return r.pressure >= 4 ? "BLOCKED" : r.pressure >= 2 ? "LOW" : "GO"
+    case .ssd: return r.diskUsed >= 95 ? "BLOCKED" : r.diskUsed >= 90 ? "LOW" : "GO"
+    case .bat:
+        guard let b = r.battery, !r.charging else { return "GO" }
+        return b <= 10 ? "BLOCKED" : b <= 20 ? "LOW" : "GO"
+    default: return "GO"
+    }
+}
+
+func systemPercent(_ m: Metric, _ r: SystemReading) -> Double? {
+    switch m {
+    case .cpu: return r.cpu
+    case .gpu: return r.gpu
+    case .ram: return r.mem
+    case .ssd: return r.diskUsed
+    case .bat: return r.battery
+    case .net: return nil
+    }
+}
+
+// MARK: - Menu bar
+
+/// Same type and layout as the quota columns. The width is that of the widest
+/// possible text, so an item does not push its neighbours every two seconds.
+func renderSystem(_ m: Metric, _ r: SystemReading, appearance: NSAppearance?) -> NSImage {
+    let nameFont = NSFont.systemFont(ofSize: 8.5, weight: .light)
+    let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
+    let netFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular)
+    let height: CGFloat = 22, dot: CGFloat = 5
+    func text(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor, kern: CGFloat = 0) -> NSAttributedString {
+        NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c, .kern: kern])
+    }
+    let width = m == .net ? dot + 4 + text("888 MB/s", netFont).size().width : text("100%", valueFont).size().width
+    let image = NSImage(size: NSSize(width: ceil(width), height: height))
+    let paint = {
+        if m == .net {
+            for (v, y, c) in [(r.net.a, CGFloat(11), NSColor.systemRed), (r.net.b, CGFloat(0.5), NSColor.systemBlue)] {
+                c.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 0, y: y + 3, width: dot, height: dot)).fill()
+                let s = text(rate(v), netFont)
+                s.draw(at: NSPoint(x: width - s.size().width, y: y))
+            }
+            return
+        }
+        let state = systemState(m, r)
+        let name = text(m.label, nameFont, kern: 0.6)
+        let value = text(systemPercent(m, r).map { "\(Int($0.rounded()))%" } ?? "–", valueFont,
+                         state == "GO" ? .labelColor : colour(for: state))
+        name.draw(at: NSPoint(x: (width - name.size().width) / 2, y: height - name.size().height))
+        value.draw(at: NSPoint(x: (width - value.size().width) / 2, y: 2 - abs(valueFont.descender)))
+    }
+    image.lockFocus()
+    if let appearance { appearance.performAsCurrentDrawingAppearance(paint) } else { paint() }
+    image.unlockFocus()
+    return image
+}
+
+/// One status item per metric, each opening its own panel, so they can be
+/// dragged apart and switched off one by one.
+final class SystemItems: NSObject, NSPopoverDelegate {
+    let monitor = SystemMonitor()
+    private var items: [Metric: NSStatusItem] = [:]
+    private lazy var popover: NSPopover = {
+        let p = NSPopover()
+        p.behavior = .transient
+        p.animates = false
+        p.delegate = self
+        return p
+    }()
+
+    var shown: Set<Metric> {
+        get {
+            UserDefaults.standard.stringArray(forKey: "systemBar").map { Set($0.compactMap(Metric.init)) } ?? Metric.barDefault
+        }
+        set { UserDefaults.standard.set(newValue.map(\.rawValue), forKey: "systemBar"); apply() }
+    }
+
+    func apply() {
+        let want = shown
+        for (m, item) in items where !want.contains(m) {
+            if monitor.watching == m { popover.performClose(nil) }
+            NSStatusBar.system.removeStatusItem(item)
+            items[m] = nil
+        }
+        // New items appear left of the old ones, hence the reverse order.
+        for m in Metric.allCases.reversed() where want.contains(m) && items[m] == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.autosaveName = "dipstick-\(m.rawValue)"
+            item.button?.target = self
+            item.button?.action = #selector(toggle(_:))
+            item.button?.setAccessibilityLabel(m.label)
+            items[m] = item
+        }
+        monitor.pinging = want.contains(.net)
+        monitor.onSample = { [weak self] in self?.paint() }
+        if want.isEmpty { monitor.stop() } else { monitor.start(); paint() }
+    }
+
+    private func paint() {
+        for (m, item) in items {
+            guard let button = item.button else { continue }
+            button.image = renderSystem(m, monitor.now, appearance: button.effectiveAppearance)
+        }
+    }
+
+    func panel(_ m: Metric) -> NSView {
+        let hosting = NSHostingView(rootView: SystemPanel(monitor: monitor, metric: m))
+        hosting.frame.size = hosting.fittingSize
+        return hosting
+    }
+
+    @objc private func toggle(_ sender: NSStatusBarButton) {
+        guard let m = items.first(where: { $0.value.button === sender })?.key else { return }
+        let same = popover.isShown && monitor.watching == m
+        if popover.isShown { popover.performClose(nil) }
+        if same { return }
+        monitor.watching = m
+        let c = NSHostingController(rootView: SystemPanel(monitor: monitor, metric: m))
+        c.sizingOptions = .preferredContentSize       // the process list arrives a moment later
+        popover.contentViewController = c
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        c.view.window?.makeKey()
+    }
+
+    func popoverDidClose(_ note: Notification) {
+        guard !popover.isShown else { return }
+        monitor.watching = nil
+        popover.contentViewController = nil      // a closed panel must not keep redrawing
+    }
+}

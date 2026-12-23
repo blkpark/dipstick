@@ -3036,6 +3036,7 @@ def main(argv):
                     "barBinds": L("제약", "binds"),
                     "bar5h": L("5시간", "5h"),
                     "bar7d": L("7일", "7d"),
+                    "systemLabel": L("시스템", "System"),
                     "login": L("로그인…", "Sign in…"),
                     "loginShort": L("로그인", "sign in"),
                     "loginNeeded": L("로그인 만료", "Login expired"),

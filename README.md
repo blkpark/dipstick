@@ -173,6 +173,31 @@ $(dipstick --main-cmd) "$(cat prompt.txt)"
 # -> env CODEX_HOME="…/codex-accounts/…/home" codex "$(cat prompt.txt)"
 ```
 
+## This Mac, too
+
+CPU, GPU, memory, disk, network and battery sit in the menu bar next to the
+quota, one item each. Click one for its panel: history (5 minutes, 1 hour, 24
+hours), details and the busiest processes. The **System** row in the main panel
+turns each item on or off; CPU, RAM, SSD and NET start on.
+
+| | Panel shows |
+|---|---|
+| CPU | system/user split, each core, efficiency and performance clocks, temperature, load |
+| RAM | app, wired, compressed, swap, the kernel's own pressure level |
+| SSD | free space, read/write rate, totals since start-up, temperature |
+| NET | up/down rate, totals since start-up, latency, connectivity, addresses |
+| GPU, BAT | use and temperature; charge, health and cycles |
+
+- Disk space counts what is free now. Finder and some monitors add what macOS
+  could purge, so they show more.
+- Graphs live in memory and start over when the app restarts.
+- Temperature and clock come from interfaces Apple does not document. Where a
+  chip or macOS version lacks them, the figure is a dash. The clock and the
+  chip temperatures are Apple silicon only.
+- While NET is on, dipstick opens a TCP connection to `1.1.1.1` (Cloudflare)
+  every ten seconds to time it, and opening the NET panel asks the same host for
+  your public IP. Turn NET off and neither happens. Nothing else is sent.
+
 ## Alerts
 
 The app posts a macOS notification when a subscription's constraining window

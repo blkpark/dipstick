@@ -215,6 +215,8 @@ struct PanelView: View {
     let onCodex: (String) -> Void
     let onMode: (String) -> Void
     let onBarWindow: (String) -> Void
+    let systemShown: Set<Metric>
+    let onSystem: (Metric) -> Void
     let onDashboard: () -> Void
     let alertsOn: Bool
     let onAlerts: (Bool) -> Void
@@ -318,6 +320,25 @@ struct PanelView: View {
                     .controlSize(.mini)
                     .labelsHidden()
                     .frame(width: 150)
+                }
+                .padding(.top, 7)
+
+                // This Mac's own gauges: one menu bar item each, on or off.
+                HStack(spacing: 5) {
+                    Text(strings["systemLabel"] ?? "System").font(.system(size: 11))
+                    Spacer(minLength: 8)
+                    ForEach(Metric.allCases) { m in
+                        let on = systemShown.contains(m)
+                        Button { onSystem(m) } label: {
+                            Text(m.label).font(.system(size: 9.5, weight: on ? .semibold : .regular))
+                                .foregroundStyle(on ? Color.white : Color.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 2.5)
+                                .background(on ? Color.accentColor : Color.secondary.opacity(0.18),
+                                            in: RoundedRectangle(cornerRadius: 4))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                    }
                 }
                 .padding(.top, 7)
             }

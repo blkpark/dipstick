@@ -25,6 +25,7 @@ struct Snapshot: Decodable {
     /// app borrows those strings instead of formatting its own -- otherwise a
     /// Korean reading ends up next to an English "resets in 1h 28m".
     let strings: [String: String]
+    let lang: String?
 }
 
 struct Subscription: Decodable {
@@ -302,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return p
     }()
     private var timer: Timer?
+    let system = SystemItems()
     var snapshot: Snapshot?
     var serverPort = 8787
     // Sync visibility: a refresh used to happen with no trace, so there was no
@@ -339,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
+        if snapshotDir == nil { system.apply() }
         refresh()
         // Five minutes: the Claude endpoint rate-limits polling and the CLI caches
         // its response for the same interval, so anything faster only burns CPU.
@@ -366,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.notifyLogin(snap)
                     self.snapshot = snap    // a failed run keeps the last good numbers
                     self.lastSync = Date()
+                    self.system.monitor.ko = snap.lang == "ko"
                 }
                 self.item.button?.alphaValue = 1
                 self.repaint()
@@ -577,7 +581,7 @@ extension AppDelegate {
                                     credits: s.credits, login: s.login)
             },
             runningCodex: raw.runningCodex, mainMode: raw.mainMode,
-            barWindow: raw.barWindow, nextLaunch: raw.nextLaunch, strings: raw.strings)
+            barWindow: raw.barWindow, nextLaunch: raw.nextLaunch, strings: raw.strings, lang: raw.lang)
         snapshot = snap
         defer { snapshot = raw }
         try? FileManager.default.createDirectory(
@@ -607,7 +611,33 @@ extension AppDelegate {
             hosting.cacheDisplay(in: hosting.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?
                 .write(to: out.appendingPathComponent("panel.png"))
-            exit(0)
+            self.saveSystemSnapshots(to: out, win)
+        }
+    }
+
+    /// Each system panel in turn, given time for two looks at the counters.
+    private func saveSystemSnapshots(to out: URL, _ win: NSWindow, _ rest: [Metric] = Metric.allCases) {
+        guard let m = rest.first else { exit(0) }
+        system.monitor.pinging = true
+        system.monitor.masked = true
+        system.monitor.start()
+        system.monitor.watching = m
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7) {
+            let mon = self.system.monitor
+            self.writePNG(renderSystem(m, mon.now, appearance: win.appearance), scale: 2,
+                          to: out.appendingPathComponent("bar-\(m.rawValue).png"))
+            let view = self.system.panel(m)
+            win.setContentSize(view.frame.size)
+            win.contentView = view
+            view.layoutSubtreeIfNeeded()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?
+                        .write(to: out.appendingPathComponent("system-\(m.rawValue).png"))
+                }
+                self.saveSystemSnapshots(to: out, win, Array(rest.dropFirst()))
+            }
         }
     }
 
@@ -653,6 +683,12 @@ extension AppDelegate {
             onBarWindow: { [weak self] w in
                 CLI.run(["--bar-window", w])
                 self?.refresh()
+            },
+            systemShown: system.shown,
+            onSystem: { [weak self] m in
+                guard let self else { return }
+                self.system.shown.formSymmetricDifference([m])
+                self.repaint()
             },
             onDashboard: { [weak self] in self?.openDashboard() },
             alertsOn: alertsOn,
