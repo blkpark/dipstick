@@ -36,7 +36,7 @@ H = max(menuH + 10 + max(panH, cpuH) + 46, margin * 2 + cpuW + 24 + panW)
 W = H                          # square: qlmanage crops any other aspect
 
 itemX = W - margin - 150 - barW
-panX = min(itemX + barW / 2 - panW / 2, W - margin - panW)
+panX = W - margin - panW       # flush right: the CPU panel needs the rest
 panY = menuH + 10
 cpuX = panX - 24 - cpuW
 
