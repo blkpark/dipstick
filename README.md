@@ -62,7 +62,7 @@ orchestrator — dipstick reads whatever is installed and skips the rest:
 | Claude Code | its OAuth usage endpoint (login keychain) | card simply not shown |
 | Codex CLI | its `app-server` (and `~/.codex` session rollouts) | 〃 |
 | Antigravity | `agy usage` | 〃 |
-| ZCode | the app's cached entitlement snapshot, including no-plan state | 〃 |
+| ZCode | the app's cached entitlement snapshot | 〃 |
 | OpenCode | local auth and message database | 〃 |
 
 Any one of them is enough.
@@ -359,7 +359,8 @@ work by). dipstick only displays it; it does not act on it.
 
 Every reading also shows its **pace surplus**: how far it sits from where a
 perfectly even spend would have it (`94% (+4)` — the window just reset, so 94%
-is level pace, not headroom; 40% the day before a reset is plenty). Verdicts are
+is level pace, not headroom; 40% the day before a reset is plenty). A window with
+90% or more left is never marked tight. Verdicts are
 graded against this surplus, not against fixed percentages.
 
 `--main-cmd` picks the subscription a new launch should burn, in one of two modes
@@ -453,8 +454,8 @@ input, output and cache tokens are summed, without double-counting reasoning
 already included in output. Missing or unreadable history is stated explicitly.
 OpenCode usage never enters launch selection or capacity verdicts.
 
-ZCode cards retain cached `no_plan` and logged-out states, including the observation
-time. A missing free-plan meter is not shown as a zero quota.
+ZCode shows no card when signed in without a plan, since there is nothing to
+measure; a signed-out ZCode still says so on its card.
 
 Claude collection needs a live login. If both access and refresh tokens have
 expired, run `claude auth login`; the next poll replaces the STALE reading.

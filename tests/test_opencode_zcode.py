@@ -100,8 +100,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
 snap = {'provider': {'id': 'zai'}, 'authenticated': True, 'unavailableReason': 'no_plan'}
 with patch.object(dip, '_zcode_snapshots', return_value={'zai': (snap, dip.now.timestamp() * 1000)}):
-    rows = dip.zcode_rows()
-    assert len(rows) == 1 and rows[0]['windows'] == [] and 'no plan' in rows[0]['note']
+    assert dip.zcode_rows() == []           # signed in without a plan: no card
     snap['authenticated'] = False
     assert 'login required' in dip.zcode_rows()[0]['note']
+# Level pace on a nearly full window is headroom; further down it is not.
+assert dip.verdict(100, 4.9, surplus=1.3)[0] == 'GO'
+assert dip.verdict(89, 4.5, surplus=-1)[0] == 'TIGHT'
+assert dip.verdict(40, 100, surplus=-20)[0] == 'LOW'
 print('ok')

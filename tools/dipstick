@@ -94,6 +94,7 @@ DB_PATH = os.path.expanduser(os.environ.get("DIPSTICK_DB",
                              "~/.local/share/dipstick/dipstick.db"))
 
 STALE_HOURS = 6.0
+NEARLY_FULL = 90.0               # level pace on a full window is no cause for caution
 LOGIN_SOON_DAYS = 3              # warn this long before a login runs out
 # (floor, tag, colour) -- highest floor that fits wins. Colour is the whole point
 # of the page: a pool at 34% must not read the same as one at 100%.
@@ -253,6 +254,8 @@ def verdict(remaining_pct, hours_left, stale_hours=0.0, live=0, imminent=False, 
         if surplus >= 10:
             return "GO", L(f"페이스 여유 {surplus:+.0f}%p{busy}",
                            f"ahead of pace {surplus:+.0f}%p{busy}")
+        if remaining_pct >= NEARLY_FULL:
+            return "GO", L(f"거의 그대로 남음{busy}", f"nearly full{busy}")
         if surplus >= -10:
             return "TIGHT", L(f"정속 부근 {surplus:+.0f}%p — 긴 작업 주의{busy}",
                               f"about level pace {surplus:+.0f}%p — mind long jobs{busy}")
@@ -1738,11 +1741,11 @@ def zcode_rows():
         cycles = {d.get("productId"): d.get("billingCycle")
                   for d in (subscription.get("details") or [])}
         if not limits:
-            why = snap.get("unavailableReason")
+            if snap.get("unavailableReason") == "no_plan" and snap.get("authenticated"):
+                continue            # nothing to meter, so nothing to show
             provider = (snap.get("provider") or {}).get("name") or "ZCode"
             status = (L("로그인 필요", "login required") if not snap.get("authenticated")
-                      else L("플랜 없음 — 무료 사용량 미제공", "no plan — free usage not reported")
-                      if why == "no_plan" else L("잔량 값이 비어 있음", "no quota in the cached reading"))
+                      else L("잔량 값이 비어 있음", "no quota in the cached reading"))
             seen = datetime.datetime.fromtimestamp(cached / 1000.0)
             note = f"{provider}: {status} · " + L("관측 ", "seen ") + seen.strftime("%m-%d %H:%M")
             if not any(row["sub"] == sub and row["note"] == note for row in rows):
@@ -2220,7 +2223,7 @@ def render_text(db, rows, consumers):
                 print(f"    {w['name']}: " + L("잔량 ", "left ") + f"{w['remaining']:.0f}%"
                       + (f" ({sur:+.0f}%p)" if sur is not None else "")
                       + (L("  [회복 임박]", "  [recovering]") if is_imminent(w.get("resets"))
-                         else L("  [제약]", "  [binds]") if w is bind and w["verdict"][0] != "GO" else "")
+                         else L("  [먼저 소진]", "  [binds]") if w is bind and w["verdict"][0] != "GO" else "")
                       + (L(f"  (소모 {rate:.1f}%p/h)", f"  (burn {rate:.1f}%p/h)") if rate else ""))
                 if w["resets"]:
                     when, left = fmt_reset(w["resets"])
@@ -2678,7 +2681,7 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                     f'<div class="win" data-s="{state}">'
                     f'<div class="win-head"><span class="win-name">{esc(w["name"])}'
                     + (f'<span class="soonchip">{L("회복 임박", "recovering")}</span>' if soon
-                       else f'<span class="bindchip">{L("제약", "binds")}</span>'
+                       else f'<span class="bindchip">{L("먼저 소진", "binds")}</span>'
                        if w is bind and state != "GO" else '') +
                     f'</span><span class="pct">{w["remaining"]:.0f}%</span></div>'
                     f'<div class="bar"><i style="width:{max(0, min(100, w["remaining"])):.0f}%"></i></div>'
@@ -3067,7 +3070,7 @@ def main(argv):
                     "openDashboard": L("대시보드 열기…", "Open dashboard…"),
                     "refresh": L("지금 새로고침", "Refresh now"),
                     "quit": L("Dipstick 종료", "Quit Dipstick"),
-                    "binds": L("제약", "binds"),
+                    "binds": L("먼저 소진", "binds"),
                     "recovering": L("회복 임박", "recovering"),
                     "running": L("codex {n}개 실행 중", "{n} codex processes running"),
                     "updated": L("갱신 {t}", "updated {t}"),
@@ -3079,7 +3082,7 @@ def main(argv):
                     "runningSection": L("실행 중", "running"),
                     "notFound": L("dipstick CLI 를 찾을 수 없음", "dipstick CLI not found"),
                     "barWindowLabel": L("상단 표시", "Menu bar"),
-                    "barBinds": L("제약", "binds"),
+                    "barBinds": L("먼저 소진", "binds"),
                     "bar5h": L("5시간", "5h"),
                     "bar7d": L("7일", "7d"),
                     "systemLabel": L("시스템", "System"),

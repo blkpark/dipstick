@@ -91,10 +91,11 @@ struct WindowRow: View {
     private var alarming: Bool { ["LOW", "BLOCKED"].contains(window.state) }
 
     var body: some View {
-        HStack(spacing: 7) {
-            Text([window.pool, window.name].compactMap { $0 }.joined(separator: " · "))
+        HStack(spacing: 6) {
+            Text(window.name)
                 .font(.system(size: 11))
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .layoutPriority(1)
             if window.binds {
                 Text(strings["binds"] ?? "binds")
@@ -108,9 +109,9 @@ struct WindowRow: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.16))
                 Capsule().fill(tint)
-                    .frame(width: max(2, 56 * window.remaining / 100))
+                    .frame(width: max(2, 44 * window.remaining / 100))
             }
-            .frame(width: 56, height: 3)
+            .frame(width: 44, height: 3)
             Text("\(Int(window.remaining.rounded()))%")
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .foregroundStyle(alarming ? tint : Color.primary)
@@ -151,7 +152,15 @@ struct SubscriptionBlock: View {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
-            ForEach(Array(sub.windows.enumerated()), id: \.offset) { _, win in
+            ForEach(Array(sub.windows.enumerated()), id: \.offset) { i, win in
+                // The pool heads its windows: beside each name it did not fit,
+                // and the cut left rows that could not be told apart.
+                if let pool = win.pool, i == 0 || sub.windows[i - 1].pool != pool {
+                    Text(pool)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, i == 0 ? 0 : 3)
+                }
                 WindowRow(window: win, strings: strings)
             }
             if let reserve = sub.reserve, reserve.state != "GO" {
@@ -320,7 +329,7 @@ struct PanelView: View {
                     .pickerStyle(.segmented)
                     .controlSize(.mini)
                     .labelsHidden()
-                    .frame(width: 150)
+                    .frame(width: 180)
                 }
                 .padding(.top, 7)
 
