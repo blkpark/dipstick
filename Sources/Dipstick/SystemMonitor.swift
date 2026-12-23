@@ -329,17 +329,16 @@ func renderSystem(_ m: Metric, _ r: SystemReading, appearance: NSAppearance?) ->
     let nameFont = NSFont.systemFont(ofSize: 8.5, weight: .light)
     let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
     let netFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular)
-    let height: CGFloat = 22, dot: CGFloat = 5
+    let height: CGFloat = 22
     func text(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor, kern: CGFloat = 0) -> NSAttributedString {
         NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c, .kern: kern])
     }
-    let width = m == .net ? dot + 4 + text("888 MB/s", netFont).size().width : text("100%", valueFont).size().width
+    let width = m == .net ? text("↑ 888 MB/s", netFont).size().width : text("100%", valueFont).size().width
     let image = NSImage(size: NSSize(width: ceil(width), height: height))
     let paint = {
         if m == .net {
-            for (v, y, c) in [(r.net.a, CGFloat(11), NSColor.systemRed), (r.net.b, CGFloat(0.5), NSColor.systemBlue)] {
-                c.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 0, y: y + 3, width: dot, height: dot)).fill()
+            for (arrow, v, y) in [("↑", r.net.a, CGFloat(11)), ("↓", r.net.b, CGFloat(0.5))] {
+                text(arrow, netFont, .secondaryLabelColor).draw(at: NSPoint(x: 0, y: y))
                 let s = text(rate(v), netFont)
                 s.draw(at: NSPoint(x: width - s.size().width, y: y))
             }
