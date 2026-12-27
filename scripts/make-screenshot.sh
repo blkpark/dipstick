@@ -62,16 +62,14 @@ panX = W - margin - panW       # flush right: the CPU panel needs the rest
 panY = menuH + 10
 cpuX = panX - 24 - cpuW
 
-# The system items, CPU centred over its panel.
-sysbar, x = '', None
-for name in ('cpu', 'ram', 'ssd', 'net'):
-    w, h, b = load(f'bar-{name}.png')
-    w, h = w // S, h // S
-    if x is None:
-        x = cpuX + 60
-        cpuMid = x + w / 2
-    sysbar += f'<image x="{x}" y="{(menuH-h)/2:.1f}" width="{w}" height="{h}" href="data:image/png;base64,{b}"/>'
-    x += w + 14
+# The strip of this Mac's gauges, just left of the quota; its panel hangs from
+# the first gauge.
+w, h, b = load('bar-system.png')
+w, h = w // S, h // S
+x = itemX - 8 - w
+cpuMid = x + 22
+cpuX = min(cpuX, cpuMid - 20)
+sysbar = f'<image x="{x}" y="{(menuH-h)/2:.1f}" width="{w}" height="{h}" href="data:image/png;base64,{b}"/>'
 
 svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W*S}" height="{H*S}" viewBox="0 0 {W} {H}">
  <defs>

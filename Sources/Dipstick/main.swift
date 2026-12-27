@@ -129,21 +129,22 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
     // mechanical glyphs read as heavier than they are and a condensed regular
     // label washes out. Digits stay monospaced so the figures do not twitch as
     // values change.
-    // Matched to the neighbouring system-monitor items (CPU/RAM): a light
-    // small label over a medium figure. Semibold read noticeably heavier.
-    let nameFont = NSFont.systemFont(ofSize: 8.5, weight: .light)
+    // Medium, not light: over a busy wallpaper a light 8.5pt label disappears.
+    let nameFont = NSFont.systemFont(ofSize: 8.5, weight: .medium)
     let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
-    let gap: CGFloat = 7, height: CGFloat = 22
+    let gap: CGFloat = 9, height: CGFloat = 22
 
     let pinFont = NSFont.systemFont(ofSize: 7.5, weight: .bold)
     let pinPadX: CGFloat = 4, pinGap: CGFloat = 4
 
     struct Column {
+        let state: String
         let name: NSAttributedString
         let value: NSAttributedString
         let pin: NSAttributedString?
         let width: CGFloat
     }
+    let dot: CGFloat = 7.5          // green or yellow, ahead of the name; trouble gets a plate instead
     var columns: [Column] = []
 
     for sub in subs {
@@ -157,29 +158,24 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
         // right where the figure is read. The marker is a filled pill -- label
         // colour behind inverted text -- because a coloured word at 8pt washed
         // out against the translucent bar where a solid shape does not.
-        let name = NSAttributedString(string: shortName(sub.sub), attributes: [
-            .font: nameFont,
-            .foregroundColor: NSColor.labelColor,
-            .kern: 0.6])
         let pin: NSAttributedString? = (pinned && sub.isMain)
             ? NSAttributedString(string: "PIN", attributes: [
                 .font: pinFont,
                 .foregroundColor: NSColor.controlBackgroundColor,
                 .kern: 0.5])
             : nil
-        // Colour is reserved for trouble. TIGHT is still workable, so only LOW and
-        // BLOCKED break monochrome -- a tint in the menu bar then always means
-        // something needs attention rather than being decoration.
+        // The figure itself stays white or black. TIGHT is a dot; LOW and BLOCKED
+        // fill the column, so a filled column always means something to act on.
         let state = signIn ? "LOW" : (win?.state ?? "")
-        let alarming = ["LOW", "BLOCKED"].contains(state)
-        let tint = alarming ? colour(for: state) : NSColor.labelColor
+        let ink: NSColor = alarmPlate(state) == nil ? .labelColor : .white
         let value = NSAttributedString(
             string: signIn ? loginText
                 : "\(Int((win?.remaining ?? 0).rounded()))%" + creditSuffix(sub),
-            attributes: [.font: valueFont, .foregroundColor: tint])
-        let nameBlock = name.size().width
+            attributes: [.font: valueFont, .foregroundColor: ink])
+        let name = NSAttributedString(string: shortName(sub.sub), attributes: [.font: nameFont, .foregroundColor: ink, .kern: 0.6])
+        let nameBlock = dot + name.size().width
             + (pin.map { $0.size().width + pinPadX * 2 + pinGap } ?? 0)
-        columns.append(Column(name: name, value: value, pin: pin,
+        columns.append(Column(state: state, name: name, value: value, pin: pin,
                               width: max(nameBlock, value.size().width)))
     }
     guard !columns.isEmpty else {
@@ -193,11 +189,25 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
         return empty
     }
 
-    let total = columns.reduce(0) { $0 + $1.width } + gap * CGFloat(columns.count - 1)
+    // One plate behind all of them, with a mark: these are AI quotas, not
+    // another row of system readings.
+    let mark = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 10.5, weight: .regular).applying(.init(paletteColors: [.labelColor])))
+    let lead: CGFloat = 6 + (mark.map { $0.size.width + 5 } ?? 0), tail: CGFloat = 7
+    let total = lead + columns.reduce(0) { $0 + $1.width } + gap * CGFloat(columns.count - 1) + tail
     let image = NSImage(size: NSSize(width: ceil(total), height: height))
     let paint = {
-        var x: CGFloat = 0
+        NSColor.labelColor.withAlphaComponent(0.13).setFill()
+        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: ceil(total), height: height), xRadius: 6, yRadius: 6).fill()
+        if let mark {
+            mark.draw(in: NSRect(x: 6, y: (height - mark.size.height) / 2, width: mark.size.width, height: mark.size.height))
+        }
+        var x = lead
         for column in columns {
+            if let plate = alarmPlate(column.state) {
+                plate.setFill()
+                NSBezierPath(roundedRect: NSRect(x: x - 3.5, y: 1, width: column.width + 7, height: height - 2), xRadius: 4, yRadius: 4).fill()
+            }
             let nameSize = column.name.size(), valueSize = column.value.size()
             // Positions come from the font metrics rather than tuned constants:
             // the label sits flush to the top of the bar and the figure's baseline
@@ -207,8 +217,11 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
             let valueY = 2 - abs(valueFont.descender)
             let pinSize = column.pin?.size() ?? .zero
             let pillW = column.pin != nil ? pinSize.width + pinPadX * 2 : 0
-            let block = nameSize.width + (column.pin != nil ? pinGap + pillW : 0)
-            let nameX = x + (column.width - block) / 2
+            let block = dot + nameSize.width + (column.pin != nil ? pinGap + pillW : 0)
+            let nameX = x + (column.width - block) / 2 + dot
+            colour(for: column.state).setFill()
+            if alarmPlate(column.state) != nil { NSColor.white.setFill() }
+            NSBezierPath(ovalIn: NSRect(x: nameX - dot, y: nameY + nameSize.height / 2 - 2.5, width: 5, height: 5)).fill()
             column.name.draw(at: NSPoint(x: nameX, y: nameY))
             if let pin = column.pin {
                 let pillH = pinSize.height + 1.5
@@ -239,7 +252,7 @@ func colour(for state: String) -> NSColor {
     case "GO": return NSColor.systemGreen
     case "TIGHT": return NSColor.systemYellow
     case "LOW": return NSColor.systemOrange
-    case "BLOCKED": return NSColor.systemRed
+    case "BLOCKED", "FULL": return NSColor.systemRed
     case "STALE": return NSColor.systemPurple
     default: return NSColor.secondaryLabelColor
     }
@@ -638,8 +651,14 @@ extension AppDelegate {
         system.monitor.watching = m
         DispatchQueue.main.asyncAfter(deadline: .now() + 7) {
             let mon = self.system.monitor
-            self.writePNG(renderSystem(m, mon.now, appearance: win.appearance), scale: 2,
-                          to: out.appendingPathComponent("bar-\(m.rawValue).png"))
+            self.writePNG(renderSystemStrip([.cpu, .gpu, .ram, .ssd], mon.now, appearance: win.appearance).0, scale: 2,
+                          to: out.appendingPathComponent("bar-system.png"))
+            if m == .cpu {
+                var bad = mon.now
+                bad.system = 40; bad.user = 58; bad.gpu = 86; bad.pressure = 2; bad.diskFree = 3; bad.diskTotal = 100
+                self.writePNG(renderSystemStrip([.cpu, .gpu, .ram, .ssd], bad, appearance: win.appearance).0, scale: 2,
+                              to: out.appendingPathComponent("bar-levels.png"))
+            }
             let view = self.system.panel(m)
             win.setContentSize(view.frame.size)
             win.contentView = view

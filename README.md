@@ -175,10 +175,15 @@ $(dipstick --main-cmd) "$(cat prompt.txt)"
 
 ## This Mac, too
 
-CPU, GPU, GPU memory, RAM, disk, network and battery sit in the menu bar next to the
-quota, one item each. Click one for its panel: history (5 minutes, 1 hour, 24
-hours), details and the busiest processes. The **System** row in the main panel
-turns each item on or off; CPU, RAM, SSD and NET start on.
+CPU, GPU, GPU memory, RAM, disk, network and battery sit together in one outlined
+strip in the menu bar, each with a level that fills with use: green, yellow from 80%,
+red from 95%. The quota has its own shaded plate, and counts what is *left*. A whole
+gauge or column turning orange or red means there is something to act on: a disk past
+90%, memory pressure, a low battery, a quota running short. A busy CPU or GPU only
+reddens its level. Click a gauge for its
+panel: history (5 minutes, 1 hour, 24 hours), details and the busiest processes;
+tabs switch between gauges. The **This Mac** row in the quota panel turns each one
+on or off; CPU, RAM, SSD and NET start on.
 
 | | Panel shows |
 |---|---|

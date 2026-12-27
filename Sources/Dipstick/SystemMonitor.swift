@@ -313,6 +313,21 @@ func systemState(_ m: Metric, _ r: SystemReading) -> String {
     }
 }
 
+/// How full a gauge is, as a colour: green, yellow from 80%, red from 95%. Fuller
+/// than is healthy (LOW, BLOCKED) overrides it -- that is trouble, this is not.
+func systemLevel(_ m: Metric, _ r: SystemReading) -> String {
+    let state = systemState(m, r)
+    guard state == "GO", m != .bat, let v = systemPercent(m, r) else { return state }
+    return v >= 95 ? "FULL" : v >= 80 ? "TIGHT" : "GO"
+}
+
+/// Trouble fills the whole gauge or column behind its text: over a wallpaper a
+/// coloured figure alone goes unseen.
+func alarmPlate(_ state: String) -> NSColor? {
+    state == "BLOCKED" ? NSColor(srgbRed: 0.85, green: 0.15, blue: 0.15, alpha: 1)
+        : state == "LOW" ? NSColor(srgbRed: 0.80, green: 0.38, blue: 0.0, alpha: 1) : nil
+}
+
 func systemPercent(_ m: Metric, _ r: SystemReading) -> Double? {
     switch m {
     case .cpu: return r.cpu
@@ -329,36 +344,47 @@ func systemPercent(_ m: Metric, _ r: SystemReading) -> Double? {
 
 /// What an item says. The picture is redrawn only when this changes.
 func systemText(_ m: Metric, _ r: SystemReading) -> [String] {
-    m == .net ? [rate(r.net.a), rate(r.net.b)] : [systemPercent(m, r).map { "\(Int($0.rounded()))%" } ?? "–", systemState(m, r)]
+    m == .net ? [rate(r.net.a), rate(r.net.b)] : [systemPercent(m, r).map { "\(Int($0.rounded()))%" } ?? "–", systemLevel(m, r)]
 }
 
-/// Same type and layout as the quota columns. The width is that of the widest
-/// possible text, so an item does not push its neighbours every two seconds.
+/// A level that fills with use, beside a small figure: unlike the quota columns,
+/// which count what is left. The width is that of the widest possible text, so
+/// an item does not push its neighbours at every sample.
 func renderSystem(_ m: Metric, _ r: SystemReading, appearance: NSAppearance?) -> NSImage {
-    let nameFont = NSFont.systemFont(ofSize: 8.5, weight: .light)
-    let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
+    let nameFont = NSFont.systemFont(ofSize: 9, weight: .semibold)
+    let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
     let netFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular)
     let height: CGFloat = 22
     func text(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor, kern: CGFloat = 0) -> NSAttributedString {
         NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c, .kern: kern])
     }
-    let width = m == .net ? text("↑ 888 MB/s", netFont).size().width : text("100%", valueFont).size().width
+    let level = systemLevel(m, r), ink: NSColor = alarmPlate(level) == nil ? .labelColor : .white
+    let name = text(m.label, nameFont, ink, kern: 0.3)
+    let bar: CGFloat = 5, gap: CGFloat = 3
+    let width = m == .net ? text("↑ 888 MB/s", netFont).size().width
+        : bar + gap + max(name.size().width, text("100%", valueFont).size().width)
     let image = NSImage(size: NSSize(width: ceil(width), height: height))
     let paint = {
         if m == .net {
             for (arrow, v, y) in [("↑", r.net.a, CGFloat(11)), ("↓", r.net.b, CGFloat(0.5))] {
-                text(arrow, netFont, .secondaryLabelColor).draw(at: NSPoint(x: 0, y: y))
+                text(arrow, netFont).draw(at: NSPoint(x: 0, y: y))
                 let s = text(rate(v), netFont)
                 s.draw(at: NSPoint(x: width - s.size().width, y: y))
             }
             return
         }
-        let state = systemState(m, r)
-        let name = text(m.label, nameFont, kern: 0.6)
-        let value = text(systemPercent(m, r).map { "\(Int($0.rounded()))%" } ?? "–", valueFont,
-                         state == "GO" ? .labelColor : colour(for: state))
-        name.draw(at: NSPoint(x: (width - name.size().width) / 2, y: height - name.size().height))
-        value.draw(at: NSPoint(x: (width - value.size().width) / 2, y: 2 - abs(valueFont.descender)))
+        let percent = systemPercent(m, r)
+        let track = NSRect(x: 0, y: 2, width: bar, height: 18)
+        let shape = NSBezierPath(roundedRect: track, xRadius: bar / 2, yRadius: bar / 2)
+        ink.withAlphaComponent(0.28).setFill()
+        shape.fill()
+        NSGraphicsContext.saveGraphicsState()
+        shape.addClip()
+        (alarmPlate(level) == nil ? colour(for: level) : .white).setFill()
+        NSRect(x: 0, y: 2, width: bar, height: 18 * min(100, max(0, percent ?? 0)) / 100).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        name.draw(at: NSPoint(x: bar + gap, y: 11))
+        text(percent.map { "\(Int($0.rounded()))%" } ?? "–", valueFont, ink).draw(at: NSPoint(x: bar + gap, y: -1))
     }
     image.lockFocus()
     if let appearance { appearance.performAsCurrentDrawingAppearance(paint) } else { paint() }
@@ -366,12 +392,44 @@ func renderSystem(_ m: Metric, _ r: SystemReading, appearance: NSAppearance?) ->
     return image
 }
 
-/// One status item per metric, each opening its own panel, so they can be
-/// dragged apart and switched off one by one.
+/// The gauges side by side in one outlined strip, and where each one sits. One
+/// item, not one per gauge: macOS lets other apps' icons in between items.
+func renderSystemStrip(_ metrics: [Metric], _ r: SystemReading, appearance: NSAppearance?) -> (NSImage, [(Metric, NSRect)]) {
+    let parts = metrics.map { ($0, renderSystem($0, r, appearance: appearance)) }
+    let pad: CGFloat = 7, gap: CGFloat = 9, height: CGFloat = 22
+    var x = pad, spots: [(Metric, NSRect)] = []
+    for (m, image) in parts {
+        spots.append((m, NSRect(x: x, y: 0, width: image.size.width, height: height)))
+        x += image.size.width + gap
+    }
+    let strip = NSImage(size: NSSize(width: max(1, x - gap + pad), height: height))
+    let paint = {
+        NSColor.labelColor.withAlphaComponent(0.35).setStroke()
+        let edge = NSBezierPath(roundedRect: NSRect(origin: .zero, size: strip.size).insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+        edge.lineWidth = 1
+        edge.stroke()
+        for ((m, image), spot) in zip(parts, spots) {
+            if let plate = alarmPlate(systemLevel(m, r)) {
+                plate.setFill()
+                NSBezierPath(roundedRect: spot.1.insetBy(dx: -4, dy: 1), xRadius: 4, yRadius: 4).fill()
+            }
+            image.draw(in: spot.1)
+        }
+    }
+    strip.lockFocus()
+    if let appearance { appearance.performAsCurrentDrawingAppearance(paint) } else { paint() }
+    strip.unlockFocus()
+    return (strip, spots)
+}
+
+/// The one status item for this Mac. Each gauge in it opens its own panel.
 final class SystemItems: NSObject, NSPopoverDelegate {
     let monitor = SystemMonitor()
-    private var items: [Metric: NSStatusItem] = [:]
-    private var drawn: [Metric: [String]] = [:]
+    private var item: NSStatusItem?
+    private var spots: [(Metric, NSRect)] = []
+    private var drawn: [String] = []
+    private var last: Metric?
+    private var closed: (m: Metric, at: Date)?
     private lazy var popover: NSPopover = {
         let p = NSPopover()
         p.behavior = .transient
@@ -386,24 +444,22 @@ final class SystemItems: NSObject, NSPopoverDelegate {
         }
         set { UserDefaults.standard.set(newValue.map(\.rawValue), forKey: "systemBar"); apply() }
     }
+    private var ordered: [Metric] { Metric.allCases.filter(shown.contains) }
 
     func apply() {
         let want = shown
-        for (m, item) in items where !want.contains(m) {
-            if monitor.watching == m { popover.performClose(nil) }
-            NSStatusBar.system.removeStatusItem(item)
-            items[m] = nil
-            drawn[m] = nil
+        if let m = monitor.watching, !want.contains(m) { popover.performClose(nil) }
+        if want.isEmpty, let old = item {
+            NSStatusBar.system.removeStatusItem(old)
+            item = nil
+        } else if !want.isEmpty, item == nil {
+            let new = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            new.autosaveName = "dipstick-mac"
+            new.button?.target = self
+            new.button?.action = #selector(toggle(_:))
+            item = new
         }
-        // New items appear left of the old ones, hence the reverse order.
-        for m in Metric.allCases.reversed() where want.contains(m) && items[m] == nil {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            item.autosaveName = "dipstick-\(m.rawValue)"
-            item.button?.target = self
-            item.button?.action = #selector(toggle(_:))
-            item.button?.setAccessibilityLabel(m.label)
-            items[m] = item
-        }
+        drawn = []
         monitor.wanted = want
         monitor.pinging = want.contains(.net)
         monitor.onSample = { [weak self] in self?.paint() }
@@ -418,42 +474,65 @@ final class SystemItems: NSObject, NSPopoverDelegate {
             self?.monitor.stop()
         }
         c.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, !self.items.isEmpty else { return }
+            guard let self, self.item != nil else { return }
             self.monitor.start()
         }
     }
 
     private func paint() {
-        for (m, item) in items {
-            guard let button = item.button else { continue }
-            let text = systemText(m, monitor.now) + [button.effectiveAppearance.name.rawValue]
-            guard drawn[m] != text else { continue }
-            drawn[m] = text
-            button.image = renderSystem(m, monitor.now, appearance: button.effectiveAppearance)
-        }
+        guard let button = item?.button else { return }
+        let texts = ordered.map { [$0.label] + systemText($0, monitor.now) }
+        let now = texts.flatMap { $0 } + [button.effectiveAppearance.name.rawValue]
+        guard drawn != now else { return }
+        drawn = now
+        let (image, at) = renderSystemStrip(ordered, monitor.now, appearance: button.effectiveAppearance)
+        button.image = image
+        spots = at
+        button.setAccessibilityLabel(texts.map { $0.prefix(2).joined(separator: " ") }.joined(separator: ", "))
     }
 
     func panel(_ m: Metric) -> NSView {
-        let hosting = NSHostingView(rootView: SystemPanel(monitor: monitor, metric: m))
+        let hosting = NSHostingView(rootView: SystemPanel(monitor: monitor, metric: m, tabs: [.cpu, .gpu, .ram, .ssd]) { _ in })
         hosting.frame.size = hosting.fittingSize
         return hosting
     }
 
+    /// The image is centred in the button; its spots are in image coordinates.
+    private func inset(_ button: NSButton) -> CGFloat { (button.bounds.width - (button.image?.size.width ?? 0)) / 2 }
+
     @objc private func toggle(_ sender: NSStatusBarButton) {
-        guard let m = items.first(where: { $0.value.button === sender })?.key else { return }
-        let same = popover.isShown && monitor.watching == m
-        if popover.isShown { popover.performClose(nil) }
-        if same { return }
+        var m = last.flatMap { shown.contains($0) ? $0 : nil } ?? ordered.first     // keyboard and VoiceOver have no place
+        // The event itself always says the middle of the item; the pointer does not.
+        if let w = sender.window {
+            let at = sender.convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+            if sender.bounds.insetBy(dx: -2, dy: -6).contains(at) {
+                let x = at.x - inset(sender)
+                m = spots.min { abs($0.1.midX - x) < abs($1.1.midX - x) }?.0 ?? m
+            }
+        }
+        guard let m else { return }
+        // The press may already have dismissed the panel, as any click outside does.
+        let justClosed = closed.map { $0.m == m && Date().timeIntervalSince($0.at) < 0.6 } ?? false
+        if popover.isShown && monitor.watching == m { popover.performClose(nil) } else if !justClosed { open(m) }
+    }
+
+    private func open(_ m: Metric) {
+        guard let button = item?.button, let spot = spots.first(where: { $0.0 == m })?.1 else { return }
+        last = m
         monitor.watching = m
-        let c = NSHostingController(rootView: SystemPanel(monitor: monitor, metric: m))
+        let c = NSHostingController(rootView: SystemPanel(monitor: monitor, metric: m, tabs: ordered) { [weak self] in self?.open($0) })
         c.sizingOptions = .preferredContentSize       // the process list arrives a moment later
         popover.contentViewController = c
-        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        // A sliver at the button's edge, not the gauge itself: macOS reports every
+        // press at the item's middle, and one inside the anchor only dismisses.
+        let edge = button.isFlipped ? button.bounds.maxY - 1 : 0
+        popover.show(relativeTo: NSRect(x: inset(button) + spot.midX, y: edge, width: 1, height: 1), of: button, preferredEdge: .minY)
         c.view.window?.makeKey()
     }
 
     func popoverDidClose(_ note: Notification) {
         guard !popover.isShown else { return }
+        if let m = monitor.watching { closed = (m, Date()) }
         monitor.watching = nil
         popover.contentViewController = nil      // a closed panel must not keep redrawing
     }

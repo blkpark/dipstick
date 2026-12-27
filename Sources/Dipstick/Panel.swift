@@ -20,7 +20,6 @@ extension Font {
     static let dsValue = Font.system(size: 11.5, weight: .regular, design: .monospaced)
     static let dsTitle = Font.system(size: 13, weight: .semibold)
     static let dsCaption = Font.system(size: 10.5)
-    static let dsGauge = Font.system(size: 17, weight: .medium, design: .monospaced)
     static let dsMono = Font.system(size: 10, weight: .regular, design: .monospaced)
 }
 
@@ -29,7 +28,7 @@ func stateColor(_ state: String) -> Color {
     case "GO": return .green
     case "TIGHT": return .yellow
     case "LOW": return .orange
-    case "BLOCKED": return .red
+    case "BLOCKED", "FULL": return .red
     case "STALE": return .purple
     default: return .secondary
     }
@@ -54,75 +53,86 @@ struct SectionHeader: View {
     }
 }
 
-/// The headline reading: a ring is read at a glance where a number needs focus.
-struct Gauge: View {
-    let remaining: Double
-    let state: String
-    let caption: String
+func vendorTint(_ sub: String) -> NSColor {
+    if sub.hasPrefix("Claude") { return NSColor(srgbRed: 0.87, green: 0.47, blue: 0.34, alpha: 1) }
+    if sub.hasPrefix("Codex") { return NSColor(srgbRed: 0.10, green: 0.66, blue: 0.52, alpha: 1) }
+    if sub.hasPrefix("Antigravity") { return NSColor(srgbRed: 0.33, green: 0.54, blue: 0.96, alpha: 1) }
+    return NSColor(srgbRed: 0.60, green: 0.50, blue: 0.85, alpha: 1)
+}
+
+/// Whose quota this is, before anything is read.
+struct VendorBadge: View {
+    let sub: String
+
+    /// Generic symbols, not the vendors' logos.
+    private var symbol: String {
+        sub.hasPrefix("Claude") ? "asterisk" : sub.hasPrefix("Codex") ? "terminal"
+            : sub.hasPrefix("Antigravity") ? "arrow.up" : "curlybraces"
+    }
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.secondary.opacity(0.18), lineWidth: 7)
-            Circle()
-                .trim(from: 0, to: max(0.01, min(1, remaining / 100)))
-                .stroke(stateColor(state), style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            VStack(spacing: 0) {
-                Text("\(Int(remaining.rounded()))%")
-                    .font(.dsGauge)
-                Text(caption)
-                    .font(.system(size: 8.5))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: 76, height: 76)
+        Image(systemName: symbol)
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(Color(nsColor: vendorTint(sub)).gradient, in: RoundedRectangle(cornerRadius: 7))
+            .accessibilityHidden(true)
     }
 }
 
-/// One window on one dense line: name, an inline track, the figure, the reset.
-/// Instrument-panel compression rather than a card per reading -- the tile
-/// layout spent ~90pt on what this says in 18.
+/// One window: what is left, as a tank that drains. Thick and full width on
+/// purpose -- the system panels count what is used, on notches, and the two
+/// must not be mistaken for each other.
 struct WindowRow: View {
     let window: Window
+    let lead: Bool              // the main subscription's deciding window
+    let flag: Bool              // worth saying which of several runs out first
     let strings: [String: String]
 
     private var tint: Color { stateColor(window.state) }
     private var alarming: Bool { ["LOW", "BLOCKED"].contains(window.state) }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(window.name)
-                .font(.system(size: 11))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .layoutPriority(1)
-            if window.binds {
-                Text(strings["binds"] ?? "binds")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(tint)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(window.name).font(.system(size: 11.5, weight: .medium)).fixedSize()
+                if flag && window.binds {
+                    Text(strings["binds"] ?? "binds")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.16), in: Capsule())
+                }
+                if !window.resetsIn.isEmpty {
+                    Text((strings["resetsAt"] ?? "{t}").replacingOccurrences(of: "{t}", with: window.resetsIn))
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 6)
+                Text("\(Int(window.remaining.rounded()))%")
+                    .font(.system(size: lead ? 22 : 15, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(alarming ? tint : Color.primary)
                     .fixedSize()
-                    .padding(.horizontal, 4).padding(.vertical, 1)
-                    .background(tint.opacity(0.14), in: Capsule())
+                Text(strings["left"] ?? "left").font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 6)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.secondary.opacity(0.16))
-                Capsule().fill(tint)
-                    .frame(width: max(2, 44 * window.remaining / 100))
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.18))
+                    Capsule().fill(tint.gradient)
+                        .frame(width: max(window.remaining > 0 ? 8 : 0, g.size.width * min(100, window.remaining) / 100))
+                }
             }
-            .frame(width: 44, height: 3)
-            Text("\(Int(window.remaining.rounded()))%")
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(alarming ? tint : Color.primary)
-                .frame(width: 40, alignment: .trailing)
-            Text(window.resetsIn)
-                .font(.system(size: 9.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
-                .frame(width: 74, alignment: .trailing)
-                .lineLimit(1)
+            .frame(height: lead ? 10 : 8)
+            .accessibilityHidden(true)
+            if let out = window.runsOut {
+                Text(out).font(.system(size: 10)).foregroundStyle(alarming ? tint : Color.secondary)
+            }
+            if lead {
+                Text(window.why).font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(.vertical, 1.5)
     }
 }
 
@@ -135,36 +145,36 @@ struct SubscriptionBlock: View {
     let onCodex: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(sub.sub).font(.dsTitle)
-                if sub.isMain {
-                    Text("MAIN")
-                        .font(.system(size: 8.5, weight: .semibold)).kerning(0.5)
-                        .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 4).padding(.vertical, 1)
-                        .overlay(RoundedRectangle(cornerRadius: 3)
-                            .stroke(Color.accentColor, lineWidth: 1))
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                VendorBadge(sub: sub.sub)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 6) {
+                        Text(sub.sub).font(.dsTitle)
+                        if sub.isMain {
+                            Text("MAIN")
+                                .font(.system(size: 8.5, weight: .bold)).kerning(0.4)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Color.accentColor, in: Capsule())
+                        }
+                    }
+                    Text(sub.account).font(.system(size: 10)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 6)
-                Text(sub.account)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                pick
             }
             ForEach(Array(sub.windows.enumerated()), id: \.offset) { i, win in
                 // The pool heads its windows: beside each name it did not fit,
                 // and the cut left rows that could not be told apart.
                 if let pool = win.pool, i == 0 || sub.windows[i - 1].pool != pool {
                     Text(pool)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .padding(.top, i == 0 ? 0 : 3)
+                        .padding(.top, i == 0 ? 0 : 2)
                 }
-                WindowRow(window: win, strings: strings)
-                if let out = win.runsOut {
-                    Text(out).font(.system(size: 10)).foregroundStyle(.secondary)
-                }
+                WindowRow(window: win, lead: sub.isMain && win.binds, flag: sub.windows.count > 1, strings: strings)
             }
             if let reserve = sub.reserve, reserve.state != "GO" {
                 Label(reserve.text, systemImage: "exclamationmark.triangle.fill")
@@ -195,22 +205,30 @@ struct SubscriptionBlock: View {
                     .font(.dsCaption)
                     .foregroundStyle(credits.enabled ? .secondary : .tertiary)
             }
+        }
+        .padding(11)
+        .background(Color.secondary.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            if sub.isMain {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 1)
+            }
+        }
+    }
+
+    @ViewBuilder private var pick: some View {
+        Group {
             if sub.codexActive == false {
                 // Read for display only: one Codex account takes launches.
                 Button(strings["useCodex"] ?? "Use this Codex") { onCodex(sub.key) }
-                    .buttonStyle(.link)
-                    .font(.system(size: 11))
-                    .padding(.top, 1)
             } else if sub.selectable {
                 Button(sub.isMain ? (strings["unsetMain"] ?? "Unset as main")
                                   : (strings["setAsMain"] ?? "Set as main")) {
                     onPick(sub.isMain ? "auto" : sub.key)
                 }
-                .buttonStyle(.link)
-                .font(.system(size: 11))
-                .padding(.top, 1)
             }
         }
+        .controlSize(.small)
+        .fixedSize()
     }
 }
 
@@ -238,18 +256,14 @@ struct PanelView: View {
 
     private var strings: [String: String] { snapshot?.strings ?? [:] }
 
-    private var headline: Subscription? {
-        guard let subs = snapshot?.subscriptions.filter({ !$0.windows.isEmpty }) else { return nil }
-        return subs.first(where: \.isMain)
-            ?? subs.min { ($0.binding?.remaining ?? 101) < ($1.binding?.remaining ?? 101) }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             scrollingBody
+            barSettings
             footer
         }
+        .fontDesign(.rounded)
         .padding(14)
         .frame(width: 340)
     }
@@ -257,9 +271,8 @@ struct PanelView: View {
     private var header: some View {
         Group {
             HStack {
-                Image(systemName: "gauge.with.dots.needle.bottom.50percent")
-                    .foregroundStyle(.secondary)
-                Text("dipstick").font(.dsTitle)
+                Image(systemName: "sparkles").foregroundStyle(.purple)
+                Text(strings["aiTitle"] ?? "AI quota left").font(.system(size: 15, weight: .bold))
                 Spacer()
                 if let snap = snapshot {
                     Text(String(snap.takenAt.suffix(8)))
@@ -274,21 +287,6 @@ struct PanelView: View {
             } else if snapshot == nil {
                 Text(strings["noReading"] ?? "No reading yet")
                     .font(.dsLabel).foregroundStyle(.secondary).padding(.vertical, 20)
-            }
-
-            if let lead = headline, let win = lead.binding {
-                HStack(spacing: 14) {
-                    Gauge(remaining: win.remaining, state: win.state, caption: win.name)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(lead.sub).font(.system(size: 13, weight: .semibold))
-                        Text(win.why)
-                            .font(.dsCaption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, 12)
             }
 
             if let snap = snapshot {
@@ -313,55 +311,13 @@ struct PanelView: View {
                     }
                 }
                 .padding(.top, 10)
-
-                // Which horizon the bar leads with, on its own row: a segmented
-                // control next to the pin toggle overran the 340pt panel. A bar
-                // mixing 7-day and 5-hour columns has to be read twice, so the
-                // axis is a choice rather than whatever each pool happens to bind on.
-                HStack(spacing: 8) {
-                    Text(strings["barWindowLabel"] ?? "Menu bar")
-                        .font(.system(size: 11))
-                    Spacer(minLength: 8)
-                    Picker("", selection: Binding(
-                        get: { snap.barWindow ?? "binds" },
-                        set: { onBarWindow($0) })) {
-                        Text(strings["barBinds"] ?? "binds").tag("binds")
-                        Text(strings["bar5h"] ?? "5h").tag("5h")
-                        Text(strings["bar7d"] ?? "7d").tag("7d")
-                    }
-                    .pickerStyle(.segmented)
-                    .controlSize(.mini)
-                    .labelsHidden()
-                    .frame(width: 180)
-                }
-                .padding(.top, 7)
-
-                // This Mac's own gauges: one menu bar item each, on or off.
-                HStack(spacing: 4) {
-                    Text(strings["systemLabel"] ?? "System").font(.system(size: 11))
-                    Spacer(minLength: 8)
-                    ForEach(Metric.allCases) { m in
-                        let on = systemShown.contains(m)
-                        Button { onSystem(m) } label: {
-                            Text(m.label).font(.system(size: 9.5, weight: on ? .semibold : .regular))
-                                .foregroundStyle(on ? Color.white : Color.secondary)
-                                .fixedSize()
-                                .padding(.horizontal, 5).padding(.vertical, 2.5)
-                                .background(on ? Color.accentColor : Color.secondary.opacity(0.18),
-                                            in: RoundedRectangle(cornerRadius: 4))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(on ? .isSelected : [])
-                    }
-                }
-                .padding(.top, 7)
             }
         }
     }
 
     /// The list is the only part that can grow without bound -- four
     /// subscriptions with several windows each already overflows a screen -- so
-    /// it scrolls while the gauge and the actions stay put.
+    /// it scrolls while the header and the actions stay put.
     /// Fits the content when it is short and scrolls only when it is not — a
     /// greedy ScrollView otherwise pads the panel to its cap with empty space.
     private var scrollingBody: some View {
@@ -369,15 +325,15 @@ struct PanelView: View {
             listBody
             ScrollView(.vertical) { listBody }
         }
-        .frame(maxHeight: 400)
+        .frame(maxHeight: 510)
+        .padding(.top, 10)
         .scrollIndicators(.automatic)
     }
 
     private var listBody: some View {
             VStack(alignment: .leading, spacing: 0) {
             if let snap = snapshot {
-                SectionHeader(title: strings["subscriptions"] ?? "subscriptions")
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(snap.subscriptions.enumerated()), id: \.offset) { _, sub in
                         SubscriptionBlock(sub: sub, strings: strings, onPick: onPick,
                                           onLogin: onLogin, signingIn: signingIn, onCodex: onCodex)
@@ -402,6 +358,56 @@ struct PanelView: View {
                 }
             }
             }
+    }
+
+    /// What the menu bar shows: the AI side and this Mac, one row each.
+    @ViewBuilder private var barSettings: some View {
+        if let snap = snapshot {
+            VStack(alignment: .leading, spacing: 0) {
+                SectionHeader(title: strings["barWindowLabel"] ?? "Menu bar")
+                // Which horizon the bar leads with, on its own row: a segmented
+                // control next to the pin toggle overran the 340pt panel. A bar
+                // mixing 7-day and 5-hour columns has to be read twice, so the
+                // axis is a choice rather than whatever each pool happens to bind on.
+                HStack(spacing: 8) {
+                    Label("AI", systemImage: "sparkles")
+                        .font(.system(size: 11))
+                    Spacer(minLength: 8)
+                    Picker("", selection: Binding(
+                        get: { snap.barWindow ?? "binds" },
+                        set: { onBarWindow($0) })) {
+                        Text(strings["barBinds"] ?? "binds").tag("binds")
+                        Text(strings["bar5h"] ?? "5h").tag("5h")
+                        Text(strings["bar7d"] ?? "7d").tag("7d")
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                    .frame(width: 180)
+                }
+                .padding(.top, 7)
+
+                // This Mac's own gauges: one menu bar item each, on or off.
+                HStack(spacing: 3) {
+                    Label(strings["systemLabel"] ?? "This Mac", systemImage: "laptopcomputer").font(.system(size: 11)).fixedSize()
+                    Spacer(minLength: 8)
+                    ForEach(Metric.allCases) { m in
+                        let on = systemShown.contains(m)
+                        Button { onSystem(m) } label: {
+                            Text(m.label).font(.system(size: 9.5, weight: on ? .semibold : .regular))
+                                .foregroundStyle(on ? Color.white : Color.secondary)
+                                .fixedSize()
+                                .padding(.horizontal, 4).padding(.vertical, 2.5)
+                                .background(on ? Color.accentColor : Color.secondary.opacity(0.18),
+                                            in: RoundedRectangle(cornerRadius: 4))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }
+                .padding(.top, 7)
+            }
+        }
     }
 
     private var footer: some View {

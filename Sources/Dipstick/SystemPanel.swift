@@ -10,6 +10,7 @@ struct Graph: View {
     let points: [Rates]
     let slots: Int
     let kind: Kind
+    let tint: Color
 
     /// One scale for both halves, never under 100 KB/s: idle chatter looks idle.
     private var peak: Double { max(100_000, points.suffix(slots).map { max($0.a, $0.b) }.max() ?? 0) }
@@ -37,9 +38,9 @@ struct Graph: View {
             if kind == .mirrored {
                 let mid = size.height / 2
                 area(\.a, top: peak, base: mid, span: mid - 1, .dsWarm)
-                area(\.b, top: peak, base: mid, span: -(mid - 1), .dsCool)
+                area(\.b, top: peak, base: mid, span: -(mid - 1), tint)
             } else {
-                area({ $0.a + $0.b }, top: 100, base: size.height, span: size.height - 1, .dsCool)
+                area({ $0.a + $0.b }, top: 100, base: size.height, span: size.height - 1, tint)
                 if pts.contains(where: { $0.b > 0 }) { area(\.a, top: 100, base: size.height, span: size.height - 1, .dsWarm) }
             }
         }
@@ -47,10 +48,21 @@ struct Graph: View {
         .background(alignment: kind == .mirrored ? .center : .bottom) {
             Rectangle().fill(Color.secondary.opacity(0.3)).frame(height: 1)
         }
+        .background { grid }
         .overlay(alignment: .topLeading) {
             if kind == .mirrored { Text(rate(peak)).font(.system(size: 9)).foregroundStyle(.secondary).padding(4) }
         }
         .accessibilityHidden(true)
+    }
+
+    /// Chart paper: quarters of the scale by tenths of the time.
+    private var grid: some View {
+        Canvas { ctx, size in
+            var p = Path()
+            for i in 0...10 { let x = size.width * CGFloat(i) / 10; p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: size.height)) }
+            for i in 0...4 { let y = size.height * CGFloat(i) / 4; p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: size.width, y: y)) }
+            ctx.stroke(p, with: .color(.secondary.opacity(0.16)), lineWidth: 0.5)
+        }
     }
 }
 
@@ -82,20 +94,27 @@ struct Level: View {
 }
 
 extension Color {
-    static let dsWarm = Color.orange, dsCool = Color.teal, dsThird = Color.indigo
+    static let dsWarm = Color.orange, dsThird = Color.indigo
 }
 
 struct SystemPanel: View {
     @ObservedObject var monitor: SystemMonitor
     let metric: Metric
+    let tabs: [Metric]
+    let onSelect: (Metric) -> Void
+    private var tint: Color { Color.teal }
     private var r: SystemReading { monitor.now }
     private func t(_ ko: String, _ en: String) -> String { monitor.ko ? ko : en }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if tabs.count > 1 { tabRow.padding(.bottom, 5) }
             HStack(spacing: 7) {
-                Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(.secondary)
-                Text(title).font(.dsTitle)
+                Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(t("이 맥", "This Mac")).font(.system(size: 9)).foregroundStyle(.secondary)
+                    Text(title).font(.dsTitle)
+                }
                 Spacer()
                 Picker("", selection: $monitor.span) {
                     Text(t("5분", "5m")).tag(Span.live)
@@ -108,23 +127,42 @@ struct SystemPanel: View {
             summary.padding(.top, 6).padding(.bottom, 4)
             let h = monitor.history[metric] ?? History()
             Graph(points: monitor.span == .live ? h.recent : h.minutes, slots: monitor.span.slots,
-                  kind: metric == .net || metric == .ssd ? .mirrored : .stacked)
+                  kind: metric == .net || metric == .ssd ? .mirrored : .stacked, tint: tint)
             details
             if ![.gpu, .gmem, .bat].contains(metric) && !monitor.masked { processes }
         }
+        .fontDesign(.monospaced)         // a meter, not a card: the AI panel is the rounded one
         .padding(14)
         .frame(width: 300)
+    }
+
+    private var tabRow: some View {
+        HStack(spacing: 0) {
+            ForEach(tabs) { m in
+                Button { if m != metric { onSelect(m) } } label: {
+                    VStack(spacing: 3) {
+                        Text(m.label).font(.system(size: 10.5, weight: m == metric ? .bold : .regular))
+                            .foregroundStyle(m == metric ? Color.primary : Color.secondary)
+                        Rectangle().fill(m == metric ? tint : Color.secondary.opacity(0.25)).frame(height: m == metric ? 2 : 1)
+                            .frame(height: 2, alignment: .bottom)
+                    }
+                    .frame(maxWidth: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(m == metric ? .isSelected : [])
+            }
+        }
     }
 
     private var title: String {
         switch metric {
         case .cpu: return "CPU"
         case .gpu: return "GPU"
-        case .gmem: return t("GPU 메모리", "GPU Memory")
-        case .ram: return t("메모리", "Memory")
-        case .ssd: return t("디스크", "Disk")
-        case .net: return t("네트워크", "Network")
-        case .bat: return t("배터리", "Battery")
+        case .gmem: return t("GMEM GPU 메모리", "GPU Memory")
+        case .ram: return t("RAM 메모리", "RAM")
+        case .ssd: return t("SSD 디스크", "SSD")
+        case .net: return t("NET 네트워크", "Network")
+        case .bat: return t("BAT 배터리", "Battery")
         }
     }
 
@@ -145,30 +183,30 @@ struct SystemPanel: View {
     @ViewBuilder private var summary: some View {
         switch metric {
         case .cpu:
-            head([(r.system, .dsWarm), (r.user, .dsCool)], r.cpu) {
+            head([(r.system, .dsWarm), (r.user, tint)], r.cpu) {
                 fact(monitor.temperature.map { String(format: "%.0f°C", $0) }, t("온도", "Temperature"))
                 fact(clockAll.map { String(format: "%.2f GHz", $0 / 1000) }, t("클럭", "Frequency"))
                 fact(uptime, t("켜진 시간", "Uptime"))
             }
         case .gpu:
-            head([(r.gpu ?? 0, .dsCool)], r.gpu) {
+            head([(r.gpu ?? 0, tint)], r.gpu) {
                 fact(monitor.temperature.map { String(format: "%.0f°C", $0) }, t("온도", "Temperature"))
             }
         case .gmem:
-            head([(r.gpuMemUsed ?? 0, .dsCool)], r.gpuMemUsed) {
+            head([(r.gpuMemUsed ?? 0, tint)], r.gpuMemUsed) {
                 fact(r.gpuMem.map { bytes($0, 1024) }, t("사용 중", "In use"))
                 fact(bytes(r.gpuMemHeld, 1024), t("할당됨", "Allocated"))
                 fact(bytes(r.gpuMemMax, 1024), t("권장 최대", "Recommended max"))
             }
         case .ram:
             let k = 100 / max(1, r.memTotal)
-            head([(r.app * k, .dsCool), (r.wired * k, .dsWarm), (r.compressed * k, .dsThird)], r.mem) {
+            head([(r.app * k, tint), (r.wired * k, .dsWarm), (r.compressed * k, .dsThird)], r.mem) {
                 fact(bytes(r.memUsed, 1024), t("사용 중", "Usage"))
                 fact(r.memLevel.map { "\(Int($0))%" }, t("메모리 압력", "Memory pressure"))
                 fact(bytes(r.swapUsed, 1024), t("스왑", "Swap"))
             }
         case .ssd:
-            head([(r.diskUsed, .dsCool)], r.diskUsed) {
+            head([(r.diskUsed, tint)], r.diskUsed) {
                 fact(bytes(r.diskFree), t("남음", "Free"))
                 fact(bytes(r.diskTotal - r.diskFree), t("사용 중", "Used"))
                 fact(rate(r.disk.b), t("쓰기", "Write"))
@@ -178,7 +216,7 @@ struct SystemPanel: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 0) {
                     flow("arrow.up", r.net.a, .dsWarm, t("업로드", "Upload"))
-                    flow("arrow.down", r.net.b, .dsCool, t("다운로드", "Download"))
+                    flow("arrow.down", r.net.b, tint, t("다운로드", "Download"))
                 }
                 HStack(spacing: 0) {
                     fact(monitor.pings.isEmpty ? nil : monitor.latency != nil ? t("온라인", "Online") : t("오프라인", "Offline"), t("인터넷", "Internet"))
@@ -187,7 +225,7 @@ struct SystemPanel: View {
                 }
             }
         case .bat:
-            head([(r.battery ?? 0, .dsCool)], r.battery) {
+            head([(r.battery ?? 0, tint)], r.battery) {
                 fact(r.charging ? t("전원 연결", "Plugged in") : t("배터리 사용", "On battery"), t("상태", "State"))
                 fact(r.batteryMinutes.map { "\($0 / 60):" + String(format: "%02d", $0 % 60) },
                      r.charging ? t("완충까지", "Until full") : t("남은 시간", "Remaining"))
@@ -197,21 +235,50 @@ struct SystemPanel: View {
 
     /// Big figure, the level under it, then the facts in one row.
     private func head<V: View>(_ parts: [(Double, Color)], _ percent: Double?, @ViewBuilder _ facts: () -> V) -> some View {
-        let state = systemState(metric, r)
+        let level = systemLevel(metric, r)
         return VStack(alignment: .leading, spacing: 8) {
-            Text(percent.map { "\(Int($0.rounded()))%" } ?? "–")
-                .font(.system(size: 30, weight: .light).monospacedDigit())
-                .foregroundStyle(state == "GO" ? Color.primary : stateColor(state))
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(percent.map { "\(Int($0.rounded()))%" } ?? "–")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(["GO", "TIGHT"].contains(level) ? Color.primary : stateColor(level))
+                Text(metric == .bat ? t("남음", "left") : t("사용 중", "in use"))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                Spacer(minLength: 6)
+                if let words = levelWords(level) {
+                    Text(words).font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(level == "TIGHT" ? Color.black : .white)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(level == "TIGHT" ? Color.yellow : Color(nsColor: alarmPlate(level) ?? .systemRed),
+                                    in: RoundedRectangle(cornerRadius: 4))
+                }
+            }
             Level(parts: parts)
             HStack(alignment: .top, spacing: 0) { facts() }
+        }
+    }
+
+    /// Says what the colour means, and only then.
+    private func levelWords(_ level: String) -> String? {
+        switch level {
+        case "TIGHT": return metric == .cpu || metric == .gpu ? t("바쁨", "busy") : t("많이 참", "filling up")
+        case "FULL": return metric == .cpu || metric == .gpu ? t("최대로 도는 중", "flat out") : t("거의 꽉 참", "nearly full")
+        case "LOW", "BLOCKED":
+            let bad = level == "BLOCKED"
+            switch metric {
+            case .ssd: return bad ? t("공간 거의 없음", "almost no space") : t("공간 부족", "low on space")
+            case .bat: return bad ? t("곧 꺼짐", "about to die") : t("충전 필요", "needs charging")
+            default: return bad ? t("메모리 매우 부족", "out of memory") : t("메모리 부족", "short of memory")
+            }
+        default: return nil
         }
     }
 
     private func fact(_ value: String?, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label).font(.system(size: 9)).foregroundStyle(.secondary)
-            Text(value ?? "–").font(.system(size: 11.5, weight: .medium).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
+            Text(value ?? "–").font(.system(size: 11.5, weight: .medium).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
         }
+        .padding(.trailing, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -254,7 +321,7 @@ struct SystemPanel: View {
                     GeometryReader { g in
                         VStack(spacing: 0) {
                             Spacer(minLength: 0)
-                            Rectangle().fill(efficiencyCores.contains(i) ? Color.dsCool : Color.dsThird).frame(height: g.size.height * v / 100)
+                            Rectangle().fill(efficiencyCores.contains(i) ? tint : Color.dsThird).frame(height: g.size.height * v / 100)
                         }
                     }
                     .background(Color.secondary.opacity(0.12))
@@ -264,9 +331,9 @@ struct SystemPanel: View {
             .frame(height: 26).padding(.top, 4)
             section(t("상세", "Details"))
             row(t("시스템", "System"), pct(r.system), .dsWarm)
-            row(t("사용자", "User"), pct(r.user), .dsCool)
+            row(t("사용자", "User"), pct(r.user), tint)
             row(t("유휴", "Idle"), pct(max(0, 100 - r.system - r.user)), .gray)
-            if let e = mean(true) { row(t("효율 코어", "Efficiency cores"), pct(e) + mhz(monitor.clock.efficiency), .dsCool) }
+            if let e = mean(true) { row(t("효율 코어", "Efficiency cores"), pct(e) + mhz(monitor.clock.efficiency), tint) }
             if let p = mean(false) { row(t("성능 코어", "Performance cores"), pct(p) + mhz(monitor.clock.performance), .dsThird) }
             section(t("평균 부하", "Average load"))
             HStack {
@@ -280,7 +347,7 @@ struct SystemPanel: View {
             }
         case .ram:
             section(t("상세", "Details"))
-            row(t("앱", "App"), bytes(r.app, 1024), .dsCool)
+            row(t("앱", "App"), bytes(r.app, 1024), tint)
             row(t("고정", "Wired"), bytes(r.wired, 1024), .dsWarm)
             row(t("압축", "Compressed"), bytes(r.compressed, 1024), .dsThird)
             row(t("남음", "Free"), bytes(max(0, r.memTotal - r.memUsed), 1024), .gray)
@@ -297,7 +364,7 @@ struct SystemPanel: View {
             cells
             section(t("상세", "Details"))
             row(t("켜진 뒤 업로드", "Uploaded since start"), bytes(r.netTotals.a), .dsWarm)
-            row(t("켜진 뒤 다운로드", "Downloaded since start"), bytes(r.netTotals.b), .dsCool)
+            row(t("켜진 뒤 다운로드", "Downloaded since start"), bytes(r.netTotals.b), tint)
             row(t("인터페이스", "Interface"), monitor.link.device.isEmpty ? "–" : monitor.link.name.isEmpty ? monitor.link.device : "\(monitor.link.name) (\(monitor.link.device))")
             if !monitor.link.mac.isEmpty && !monitor.masked { row(t("물리 주소", "Physical address"), monitor.link.mac) }
             row(t("내부 IP", "Local IP"), monitor.link.address.isEmpty ? "–" : monitor.masked ? "10.0.0.2" : monitor.link.address)
@@ -330,7 +397,7 @@ struct SystemPanel: View {
         return HStack(spacing: 1) {
             ForEach(0..<SystemMonitor.cells, id: \.self) { x in
                 Rectangle()
-                    .fill(x < pad ? Color.secondary.opacity(0.2) : monitor.pings[x - pad] != nil ? Color.dsCool : Color.red)
+                    .fill(x < pad ? Color.secondary.opacity(0.2) : monitor.pings[x - pad] != nil ? tint : Color.red)
             }
         }
         .frame(height: 12)
