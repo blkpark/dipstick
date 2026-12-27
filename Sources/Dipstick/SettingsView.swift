@@ -45,7 +45,7 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             group(t("setGeneral", "General")) {
-                line(t("setLanguage", "Language")) {
+                line("globe", t("setLanguage", "Language")) {
                     Picker("", selection: Binding(get: { snapshot?.langSetting ?? "auto" }, set: onLanguage)) {
                         Text(t("setLangAuto", "Same as this Mac")).tag("auto")
                         // Each in its own language, to be found from the wrong one.
@@ -56,12 +56,12 @@ struct SettingsView: View {
                     .accessibilityLabel(t("setLanguage", "Language"))
                 }
                 Divider()
-                toggle(t("setAtLogin", "Start at login"), atLogin, onAtLogin)
+                toggle("power", t("setAtLogin", "Start at login"), atLogin, onAtLogin)
                 Divider()
-                toggle(t("setAlerts", "Notify when a limit runs low or recovers"), alertsOn, onAlerts)
+                toggle("bell", t("setAlerts", "Notify when a limit runs low or recovers"), alertsOn, onAlerts)
             }
             group(t("barWindowLabel", "In the menu bar"), note: t("chipHint", "Click to show or hide, drag to reorder")) {
-                line(t("setBarLimit", "Limit to show")) {
+                line("calendar.badge.clock", t("setBarLimit", "Limit to show")) {
                     Picker("", selection: Binding(get: { snapshot?.barWindow ?? "binds" }, set: onBarWindow)) {
                         Text(t("barBinds", "Auto")).tag("binds")
                         Text(t("bar5h", "5h")).tag("5h")
@@ -72,29 +72,29 @@ struct SettingsView: View {
                     .accessibilityLabel(t("setBarLimit", "Limit to show"))
                 }
                 Divider()
-                line("AI") { chips(aiChips, onAI, onAIOrder) }
+                line("sparkles", "AI") { chips(aiChips, onAI, onAIOrder) }
                 Divider()
-                line("Mac") { chips(systemChips, onSystem, onSystemOrder) }
+                line("laptopcomputer", "Mac") { chips(systemChips, onSystem, onSystemOrder) }
             }
             group(t("setUpdates", "Updates")) {
-                toggle(t("setUpdateCheck", "Check for new versions daily"), updater.checks) { updater.checks = $0 }
+                toggle("magnifyingglass", t("setUpdateCheck", "Check for new versions daily"), updater.checks) { updater.checks = $0 }
                 Divider()
-                toggle(t("setUpdateInstall", "Install them automatically"), updater.checks && updater.installs) { updater.installs = $0 }
+                toggle("arrow.down.circle", t("setUpdateInstall", "Install them automatically"), updater.checks && updater.installs) { updater.installs = $0 }
                     .disabled(!updater.checks).opacity(updater.checks ? 1 : 0.5)
                 Divider()
-                line("Dipstick " + Updater.version) {
+                line("info.circle", "Dipstick " + Updater.version) {
                     Text(updateText).font(.system(size: 11)).foregroundStyle(.secondary)
                         .lineLimit(2).multilineTextAlignment(.trailing).help(updateText)
                     if case .available = updater.state {
-                        Button(t("updateInstall", "Install"), action: updater.install)
+                        Button(action: updater.install) { Label(t("updateInstall", "Install"), systemImage: "square.and.arrow.down") }
                     } else {
-                        Button(t("updateCheck", "Check now")) { updater.check(asked: true) }
+                        Button { updater.check(asked: true) } label: { Label(t("updateCheck", "Check now"), systemImage: "arrow.clockwise") }
                             .disabled(updater.state == .checking || updater.state == .installing)
                     }
                 }
             }
             HStack {
-                Button(t("setReset", "Reset order and items"), action: onReset)
+                Button(action: onReset) { Label(t("setReset", "Reset order and items"), systemImage: "arrow.counterclockwise") }
                 Spacer()
             }
         }
@@ -126,8 +126,9 @@ struct SettingsView: View {
         }
     }
 
-    private func line<V: View>(_ label: String, @ViewBuilder _ control: () -> V) -> some View {
+    private func line<V: View>(_ icon: String, _ label: String, @ViewBuilder _ control: () -> V) -> some View {
         HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 13)).foregroundStyle(.secondary).frame(width: 18).accessibilityHidden(true)
             Text(label).font(.system(size: 13)).fixedSize()
             Spacer(minLength: 0)
             control()
@@ -135,8 +136,8 @@ struct SettingsView: View {
         .frame(minHeight: 22)
     }
 
-    private func toggle(_ label: String, _ on: Bool, _ set: @escaping (Bool) -> Void) -> some View {
-        line(label) {
+    private func toggle(_ icon: String, _ label: String, _ on: Bool, _ set: @escaping (Bool) -> Void) -> some View {
+        line(icon, label) {
             Toggle(label, isOn: Binding(get: { on }, set: set)).toggleStyle(.switch).controlSize(.small).labelsHidden()
         }
     }

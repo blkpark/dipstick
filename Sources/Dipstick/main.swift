@@ -43,6 +43,8 @@ struct Subscription: Decodable {
     /// Optional so a snapshot from an older CLI still decodes.
     let credits: Credits?
     let login: Login?
+    /// Why the figures are not current, when they are not.
+    let problem: String?
 }
 
 /// Sign-in state. `needed` means the figures are frozen until someone signs in.
@@ -153,9 +155,9 @@ func barLanes(_ subs: [Subscription], prefer: String?) -> [(sub: Subscription, l
     let all = subs.flatMap { sub -> [(sub: Subscription, lane: Lane)] in
         let logo = Logos.glyph(sub.sub) != nil
         let own = lanes(sub, prefer: prefer, logo: logo)
-        // Signed out before the first reading: nothing to show but that.
+        // Out of reach before the first reading: nothing to show but that.
         let none = Lane(id: sub.key + "/", title: shortName(sub.sub), state: "LOW", credit: nil, windows: [])
-        return (own.isEmpty && sub.login?.needed == true ? [none] : own).map { (sub, $0) }
+        return (own.isEmpty && sub.problem != nil ? [none] : own).map { (sub, $0) }
     }
     let placed = BarPrefs.arranged(all, by: "aiOrder") { $0.lane.id }
     return placed.filter { $0.sub.isMain } + placed.filter { !$0.sub.isMain }
@@ -178,14 +180,16 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
     let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
     let pinMark = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 8, weight: .semibold).applying(.init(paletteColors: [.labelColor])))
-    let height: CGFloat = 22, logoSize: CGFloat = 15, dot: CGFloat = 7.5, figureGap: CGFloat = 6
+    let warnMark = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 8.5, weight: .semibold).applying(.init(paletteColors: [.systemOrange])))
+    let height: CGFloat = 22, logoSize: CGFloat = 15, dot: CGFloat = 7.5, warnGap: CGFloat = 12, figureGap: CGFloat = 6
     let valueY = 2 - abs(valueFont.descender)
 
     struct Figure { let unit, value: NSAttributedString; let state: String; let width: CGFloat }
-    struct Column { let title: NSAttributedString; let state: String; let pin: NSImage?; let figures: [Figure]; let width: CGFloat }
+    struct Column { let title: NSAttributedString; let state: String; let old: Bool; let pin: NSImage?; let figures: [Figure]; let width: CGFloat }
 
-    func figure(_ unit: String, _ value: String, _ state: String) -> Figure {
-        let ink: NSColor = alarmPlate(state) == nil ? .labelColor : .white
+    func figure(_ unit: String, _ value: String, _ state: String, old: Bool = false) -> Figure {
+        let ink: NSColor = old ? .secondaryLabelColor : alarmPlate(state) == nil ? .labelColor : .white
         let u = NSAttributedString(string: unit, attributes: [.font: unitFont, .foregroundColor: ink])
         let v = NSAttributedString(string: value, attributes: [.font: valueFont, .foregroundColor: ink])
         return Figure(unit: u, value: v, state: state, width: (unit.isEmpty ? 0 : u.size().width + 2) + v.size().width)
@@ -201,11 +205,14 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
                                        attributes: [.font: nameFont, .foregroundColor: NSColor.labelColor, .kern: 0.5])
         // Pinned: this one pool takes every launch.
         let pin = pinned && sub.isMain && !again ? pinMark : nil
+        // An old figure is marked and dimmed, and raises no alarm of its own.
+        let old = signIn || sub.problem != nil || lane.windows.contains { $0.state == "STALE" }
         let figures = signIn ? [figure("", loginText, "LOW")]
-            : lane.windows.map { figure(spanLabel($0.minutes), "\(Int($0.remaining.rounded()))%", $0.state) }
-        let top = dot + title.size().width + (pin.map { $0.size.width + 3 } ?? 0)
+            : lane.windows.isEmpty ? [figure("", "–", "STALE", old: true)]
+            : lane.windows.map { figure(spanLabel($0.minutes), "\(Int($0.remaining.rounded()))%", old ? "STALE" : $0.state, old: old) }
+        let top = (old ? warnGap : dot) + title.size().width + (pin.map { $0.size.width + 3 } ?? 0)
         let bottom = figures.reduce(0) { $0 + $1.width } + figureGap * CGFloat(max(0, figures.count - 1))
-        let column = Column(title: title, state: signIn ? "LOW" : lane.state, pin: pin, figures: figures, width: ceil(max(top, bottom)))
+        let column = Column(title: title, state: signIn ? "LOW" : lane.state, old: old, pin: pin, figures: figures, width: ceil(max(top, bottom)))
         // Families of one subscription share its logo while they stand together.
         if again { groups[groups.count - 1].columns.append(column) } else { groups.append((sub.key, Logos.glyph(sub.sub), [column])) }
     }
@@ -245,11 +252,16 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
             }
             for column in columns {
                 let size = column.title.size(), y = height - size.height
-                colour(for: column.state).setFill()
-                NSBezierPath(ovalIn: NSRect(x: x, y: y + size.height / 2 - 2.5, width: 5, height: 5)).fill()
-                column.title.draw(at: NSPoint(x: x + dot, y: y))
+                let lead = column.old ? warnGap : dot
+                if column.old, let w = warnMark {
+                    w.draw(in: NSRect(x: x - 1, y: y + (size.height - w.size.height) / 2, width: w.size.width, height: w.size.height))
+                } else {
+                    colour(for: column.state).setFill()
+                    NSBezierPath(ovalIn: NSRect(x: x, y: y + size.height / 2 - 2.5, width: 5, height: 5)).fill()
+                }
+                column.title.draw(at: NSPoint(x: x + lead, y: y))
                 if let pin = column.pin {
-                    pin.draw(in: NSRect(x: x + dot + size.width + 3, y: y + (size.height - pin.size.height) / 2,
+                    pin.draw(in: NSRect(x: x + lead + size.width + 3, y: y + (size.height - pin.size.height) / 2,
                                         width: pin.size.width, height: pin.size.height))
                 }
                 var fx = x
@@ -409,6 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var lastLogin: [String: String] = [:]
     var loginTimer: Timer?
     var signInUntil: Date?
+    var signingInto: String?
     var alertsOn: Bool {
         get { UserDefaults.standard.object(forKey: "alerts") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "alerts") }
@@ -431,6 +444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
+        UNUserNotificationCenter.current().delegate = self
         // Taking pictures is no second app: no items in the bar, one read only.
         guard snapshotDir == nil else {
             NSStatusBar.system.removeStatusItem(item)
@@ -582,7 +596,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let body = """
         #!/bin/zsh
         export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-        \(login.command)
+        \(login.command) && printf '\\n✓ %s\\n' '\(snapshot?.strings["loginClose"] ?? "Signed in. You can close this window.")'
         """
         do {
             try body.write(to: script, atomically: true, encoding: .utf8)
@@ -590,6 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } catch { return }
         NSWorkspace.shared.open(script)
         signInUntil = Date().addingTimeInterval(600)
+        signingInto = login.id
         refresh()
     }
 
@@ -610,7 +625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Every subscription with a reading, always in the same place: Claude, Codex,
     /// Antigravity, then the rest.
     func orderedSubs(_ snap: Snapshot) -> [Subscription] {
-        inVendorOrder(snap.subscriptions).filter { !$0.windows.isEmpty || $0.login?.needed == true }
+        inVendorOrder(snap.subscriptions).filter { !$0.windows.isEmpty || $0.problem != nil }
     }
 
     private func updateTitle() {
@@ -666,7 +681,7 @@ extension AppDelegate {
                                     isMain: s.isMain, codexActive: s.codexActive,
                                     selectable: s.selectable,
                                     reserve: s.reserve, windows: s.windows, note: s.note,
-                                    credits: s.credits, login: s.login)
+                                    credits: s.credits, login: s.login, problem: s.problem)
             },
             runningCodex: raw.runningCodex, mainMode: raw.mainMode,
             barWindow: raw.barWindow, nextLaunch: raw.nextLaunch, strings: raw.strings, lang: raw.lang, langSetting: raw.langSetting)
@@ -757,6 +772,21 @@ extension AppDelegate {
 
 // MARK: - Popover
 
+/// Pressing "needs a new sign-in" starts that sign-in.
+extension AppDelegate: UNUserNotificationCenterDelegate {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        let id = response.notification.request.identifier
+        DispatchQueue.main.async { [self] in
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+               let login = snapshot?.subscriptions.compactMap(\.login).first(where: { "dipstick-login-" + $0.id == id && $0.needed }) {
+                signIn(login)
+            }
+            done()
+        }
+    }
+}
+
 extension AppDelegate {
     /// Apple's own installer; the first reading follows by itself once it is done.
     private func installTools() {
@@ -781,7 +811,7 @@ extension AppDelegate {
                 self?.change(["--set-main", key])
             },
             onLogin: { [weak self] login in self?.signIn(login) },
-            signingIn: signInUntil.map { $0 > Date() } ?? false,
+            signingInto: signInUntil.map { $0 > Date() } == true ? signingInto : nil,
             onCodex: { [weak self] key in
                 self?.change(["--set-codex", key])
             },

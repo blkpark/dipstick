@@ -58,6 +58,20 @@ struct Fill: View {
     }
 }
 
+/// An icon close to its words, at their size: the stock gap is made for menus.
+struct TightLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            configuration.icon.imageScale(.small).accessibilityHidden(true)
+            configuration.title
+        }
+    }
+}
+
+extension LabelStyle where Self == TightLabel {
+    static var tight: TightLabel { TightLabel() }
+}
+
 /// A plain icon button that shows it can be pressed.
 struct IconButton: View {
     let symbol: String, label: String
@@ -157,7 +171,7 @@ struct WindowRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(window.name).font(.system(size: 11.5, weight: .medium)).fixedSize()
                 if flag && window.binds {
-                    Text(strings["binds"] ?? "binds")
+                    Label(strings["binds"] ?? "binds", systemImage: "flag.checkered").labelStyle(.tight)
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .fixedSize()
@@ -165,7 +179,8 @@ struct WindowRow: View {
                         .background(Color.secondary.opacity(0.16), in: Capsule())
                 }
                 if !window.resetsIn.isEmpty {
-                    Text((strings["resetsAt"] ?? "{t}").replacingOccurrences(of: "{t}", with: window.resetsIn))
+                    Label((strings["resetsAt"] ?? "{t}").replacingOccurrences(of: "{t}", with: window.resetsIn),
+                          systemImage: "clock.arrow.circlepath").labelStyle(.tight)
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
@@ -180,10 +195,10 @@ struct WindowRow: View {
             }
             Fill(percent: window.remaining, tint: tint).frame(height: lead ? 10 : 8)
             if let out = window.runsOut {
-                Text(out).font(.system(size: 10)).foregroundStyle(alarming ? tint : Color.secondary)
+                Label(out, systemImage: "hourglass").labelStyle(.tight).font(.system(size: 10)).foregroundStyle(alarming ? tint : Color.secondary)
             }
             if lead {
-                Text(window.pace ?? window.why).font(.system(size: 10)).foregroundStyle(.secondary)
+                Label(window.pace ?? window.why, systemImage: "speedometer").labelStyle(.tight).font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -197,6 +212,8 @@ struct SubscriptionBlock: View {
     let onPick: (String) -> Void
     let onLogin: (Login) -> Void
     let signingIn: Bool
+    let onRetry: () -> Void
+    let refreshing: Bool
     let onCodex: (String) -> Void
 
     var body: some View {
@@ -207,7 +224,7 @@ struct SubscriptionBlock: View {
                     HStack(spacing: 6) {
                         Text(sub.sub).font(.dsTitle)
                         if sub.isMain {
-                            Text("MAIN")
+                            Label("MAIN", systemImage: "star.fill").labelStyle(.tight)
                                 .font(.system(size: 8.5, weight: .bold)).kerning(0.4)
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 5).padding(.vertical, 1)
@@ -224,6 +241,7 @@ struct SubscriptionBlock: View {
                         .foregroundStyle(.secondary).accessibilityHidden(true)
                 }
             }
+            if sub.problem != nil { trouble }
             ForEach(Array(sub.windows.enumerated()), id: \.offset) { i, win in
                 // The pool heads its windows: beside each name it did not fit,
                 // and the cut left rows that could not be told apart.
@@ -234,6 +252,7 @@ struct SubscriptionBlock: View {
                         .padding(.top, i == 0 ? 0 : 2)
                 }
                 WindowRow(window: win, lead: sub.isMain && win.binds, flag: sub.windows.count > 1, strings: strings)
+                    .opacity(sub.problem == nil ? 1 : 0.5)     // old figures step back
             }
             if let reserve = sub.reserve, reserve.state != "GO" {
                 Label(reserve.text, systemImage: "exclamationmark.triangle.fill")
@@ -241,21 +260,9 @@ struct SubscriptionBlock: View {
                     .foregroundStyle(stateColor(reserve.state))
                     .padding(.top, 2)
             }
-            if let login = sub.login, login.needed || login.daysLeft != nil {
-                HStack(spacing: 6) {
-                    if login.needed {
-                        Label(signingIn ? (strings["loginWaiting"] ?? "waiting for sign-in")
-                                        : (strings["loginNeeded"] ?? "Login expired"),
-                              systemImage: "person.crop.circle.badge.exclamationmark")
-                            .font(.dsCaption).foregroundStyle(stateColor("LOW"))
-                    }
-                    Button(strings["login"] ?? "Sign in…") { onLogin(login) }
-                        .controlSize(.small)
-                }
-                .padding(.vertical, 2)
-            }
-            if !sub.note.isEmpty {
-                Text(sub.note).font(.dsCaption).foregroundStyle(.tertiary)
+            if sub.problem == nil, sub.login?.daysLeft != nil { trouble }
+            if !sub.note.isEmpty, sub.problem == nil {
+                Label(sub.note, systemImage: "info.circle").labelStyle(.tight).font(.dsCaption).foregroundStyle(.tertiary)
             }
             // Credits are shown, never weighed: spending past a plan limit is a
             // money decision, so they stay out of the pace pick entirely.
@@ -274,15 +281,38 @@ struct SubscriptionBlock: View {
         }
     }
 
+    /// What is wrong with this one subscription, and the one button that helps.
+    private var trouble: some View {
+        HStack(spacing: 8) {
+            if let problem = sub.problem {
+                Image(systemName: sub.login?.needed == true ? "person.crop.circle.badge.exclamationmark" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 13)).foregroundStyle(.orange)
+                Text(signingIn ? strings["loginWaiting"] ?? "waiting for sign-in" : problem)
+                    .font(.system(size: 10.5)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+            }
+            if let login = sub.login, login.needed || login.daysLeft != nil {
+                Button { onLogin(login) } label: { Label(strings["login"] ?? "Sign in…", systemImage: "person.badge.key") }
+                    .fixedSize()
+            } else {
+                Button(action: onRetry) { Label(strings["retry"] ?? "Try again", systemImage: "arrow.clockwise") }
+                    .fixedSize().disabled(refreshing)
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, sub.problem == nil ? 0 : 8).padding(.vertical, sub.problem == nil ? 0 : 6)
+        .background(Color.orange.opacity(sub.problem == nil ? 0 : 0.14), in: RoundedRectangle(cornerRadius: 8))
+    }
+
     @ViewBuilder private var pick: some View {
         Group {
             if sub.codexActive == false {
                 // Read for display only: one Codex account takes launches.
-                Button(strings["useCodex"] ?? "Use this Codex") { onCodex(sub.key) }
+                Button { onCodex(sub.key) } label: { Label(strings["useCodex"] ?? "Use this Codex", systemImage: "checkmark.circle") }
             } else if sub.selectable {
-                Button(sub.isMain ? (strings["unsetMain"] ?? "Unset as main")
-                                  : (strings["setAsMain"] ?? "Set as main")) {
-                    onPick(sub.isMain ? "auto" : sub.key)
+                Button { onPick(sub.isMain ? "auto" : sub.key) } label: {
+                    Label(sub.isMain ? (strings["unsetMain"] ?? "Unset as main") : (strings["setAsMain"] ?? "Set as main"),
+                          systemImage: sub.isMain ? "star.slash" : "star")
                 }
             }
         }
@@ -303,7 +333,7 @@ struct PanelView: View {
     let lastSyncFailed: Bool
     let onPick: (String) -> Void
     let onLogin: (Login) -> Void
-    let signingIn: Bool
+    let signingInto: String?
     let onCodex: (String) -> Void
     let onMode: (String) -> Void
     let onCardOrder: ([String]) -> Void
@@ -349,7 +379,7 @@ struct PanelView: View {
                     Text(ko ? "사용량을 읽으려면 Apple의 명령어 도구가 필요합니다. 아래 버튼을 누르고 Apple 창에서 설치를 누르세요. 끝나면 값이 저절로 나옵니다."
                             : "Reading your quotas needs Apple's command line tools. Press the button, then Install in Apple's window. The figures appear by themselves when it is done.")
                         .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Button(ko ? "Apple 명령어 도구 설치" : "Install Apple's tools", action: onTools)
+                    Button(action: onTools) { Label(ko ? "Apple 명령어 도구 설치" : "Install Apple's tools", systemImage: "square.and.arrow.down") }
                 }
                 .padding(.vertical, 16)
             } else if cliMissing {
@@ -367,14 +397,14 @@ struct PanelView: View {
                     Toggle(isOn: Binding(
                         get: { snap.mainMode == "pinned" },
                         set: { onMode($0 ? "pinned" : "weighted") })) {
-                        Text(strings["pinnedMode"] ?? "Pinned main")
+                        Label(strings["pinnedMode"] ?? "Pinned main", systemImage: "pin.fill").labelStyle(.tight)
                             .font(.system(size: 11))
                     }
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     Spacer(minLength: 8)
                     if let next = snap.nextLaunch {
-                        Text(strings["nextLaunch"] ?? "Next job")
+                        Label(strings["nextLaunch"] ?? "Next job", systemImage: "arrow.right.circle").labelStyle(.tight)
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                         Text(next)
@@ -394,7 +424,8 @@ struct PanelView: View {
             CardList(subs: cards(snap), up: strings["moveUp"] ?? "Move up", down: strings["moveDown"] ?? "Move down",
                      onOrder: onCardOrder) { sub, movable in
                 SubscriptionBlock(sub: sub, movable: movable, strings: strings, onPick: onPick,
-                                  onLogin: onLogin, signingIn: signingIn, onCodex: onCodex)
+                                  onLogin: onLogin, signingIn: sub.login.map { $0.id == signingInto } ?? false,
+                                  onRetry: onRefresh, refreshing: refreshing, onCodex: onCodex)
             } tail: {
                 running(snap)
             }
@@ -434,7 +465,7 @@ struct PanelView: View {
                 Label((strings["updateFound"] ?? "{v} is out").replacingOccurrences(of: "{v}", with: v), systemImage: "arrow.down.circle.fill")
                     .font(.system(size: 11.5, weight: .medium))
                 Spacer()
-                Button(strings["updateInstall"] ?? "Install", action: updater.install).controlSize(.small)
+                Button(action: updater.install) { Label(strings["updateInstall"] ?? "Install", systemImage: "square.and.arrow.down") }.controlSize(.small)
             }
             .padding(.top, 10)
         } else if updater.state == .installing {

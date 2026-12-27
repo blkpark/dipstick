@@ -446,6 +446,42 @@ def cache_get(db, key, ttl=None):
         return None, age
 
 
+TROUBLE_AFTER = 900              # one missed reading is not news; three are
+
+
+def trouble(why, age, login=False):
+    """What stands between a card and a fresh figure, in everyday words, or None.
+
+    Every reader falls back to its last good value, which looks exactly like a
+    current one. This is what makes the difference visible.
+    """
+    if login:
+        head = L("로그인이 풀림", "Signed out")
+    elif age is not None and age < TROUBLE_AFTER:
+        return None
+    else:
+        head = L("새 값을 받지 못함", "Not updating") + (f" ({why})" if why else "")
+    if age is None:
+        return head
+    m = age / 60
+    ago = (L("방금", "just now") if m < 1 else L(f"{m:.0f}분 전", f"{m:.0f} min ago") if m < 60
+           else L(f"{m / 60:.0f}시간 전", f"{m / 60:.0f}h ago") if m < 2880
+           else L(f"{m / 1440:.0f}일 전", f"{m / 1440:.0f}d ago"))
+    return head + L(f" · 아래는 {ago} 값", f" · figures from {ago}")
+
+
+def plain_reason(e):
+    """An exception as something a person can act on."""
+    code = getattr(e, "code", None)
+    if code == 429:
+        return L("조회가 잠시 제한됨", "asked too often, trying again")
+    if code:
+        return L(f"서버 오류 {code}", f"server error {code}")
+    if isinstance(e, OSError):       # URLError and timeouts are both
+        return L("인터넷 연결 안 됨", "no connection")
+    return L("답을 읽지 못함", "unreadable answer")
+
+
 def cache_put(db, key, body):
     db.execute("INSERT INTO apicache(key,fetched_at,body) VALUES(?,?,?) "
                "ON CONFLICT(key) DO UPDATE SET fetched_at=excluded.fetched_at, "
@@ -1008,15 +1044,17 @@ def _codex_rpc_read(home, exe):
 
     Only the read method is ever sent. The same server exposes a reset-credit
     consumer next to it; that is a spend, not a reading, and this gauge has no
-    business calling it.
+    business calling it. Returns (body, why); why is "login" when only a new
+    sign-in can help.
     """
+    slow = L("Codex 응답 없음", "Codex did not answer")
     env = dict(os.environ, CODEX_HOME=home)
     try:
         proc = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 text=True, env=env)
     except OSError:
-        return None
+        return None, slow
     try:
         for msg in ({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                      "params": {"clientInfo": {"name": "dipstick", "version": "0",
@@ -1035,15 +1073,28 @@ def _codex_rpc_read(home, exe):
             except ValueError:
                 continue
             if reply.get("id") == 2:
-                return (reply.get("result") or {}) if "result" in reply else None
-        return None
+                if "result" in reply:
+                    return reply.get("result") or {}, ""
+                said = str((reply.get("error") or {}).get("message") or "")
+                if "authentication required" in said or "401" in said:
+                    return None, "login"
+                return None, L("Codex 서버에 연결하지 못함", "could not reach the Codex server")
+        return None, slow
     except (OSError, ValueError):
-        return None
+        return None, slow
     finally:
         try:
             proc.kill()
         except OSError:
             pass
+
+
+def codex_login(home, needed):
+    """Sign-in state of one Codex home, in the shape claude_login returns."""
+    command = "codex login"
+    if home != os.path.expanduser("~/.codex"):
+        command = "CODEX_HOME=" + shlex.quote(home) + " " + command
+    return {"id": home, "needed": needed, "daysLeft": None, "command": command}
 
 
 def codex_live_rows(db, live_total):
@@ -1063,18 +1114,24 @@ def codex_live_rows(db, live_total):
             continue
         seen_accounts.add(acct_id)
         key = "codex_rpc:" + str(acct_id)
+        why = ""
         body, age = cache_get(db, key, CODEX_RPC_TTL)
         if body is None:
-            body = _codex_rpc_read(home, exe)
+            body, why = _codex_rpc_read(home, exe)
             if body is not None:
                 cache_put(db, key, body)
                 age = 0.0
             else:
                 body, age = cache_get(db, key)      # any age beats nothing
+        login = codex_login(home, why == "login")
+        problem = trouble(why, age if body else None, login["needed"]) if why else None
         if not body:
+            if problem:
+                rows.append({"sub": sub_label("Codex", auth.get("chatgpt_plan_type")),
+                             "account": claims.get("email", "계정 미상"), "pool": None, "windows": [],
+                             "note": "", "login": login, "problem": problem})
             continue
         stale = (age or 0.0) / 3600
-        seen = datetime.datetime.now() - datetime.timedelta(seconds=age or 0)
         by_id = body.get("rateLimitsByLimitId") or {}
         if not by_id and body.get("rateLimits"):
             by_id = {"codex": body["rateLimits"]}
@@ -1103,7 +1160,7 @@ def codex_live_rows(db, live_total):
                 continue
             row = {"sub": sub_label("Codex", plan), "account": email,
                    "pool": None if lid == "codex" else (rl.get("limitName") or lid),
-                   "windows": wins, "note": note}
+                   "windows": wins, "note": note, "login": login, "problem": problem}
             cr = rl.get("credits") if lid == "codex" else None
             if cr is not None:
                 bal = _money(cr.get("balance"))
@@ -1113,6 +1170,13 @@ def codex_live_rows(db, live_total):
             rows.append(row)
         if plan:
             covered.add(plan)
+    if not seen_accounts and db.execute(
+            "SELECT 1 FROM apicache WHERE key LIKE 'codex_rpc:%' AND fetched_at > ? LIMIT 1",
+            (time.time() - 14 * 86400,)).fetchone():
+        # `codex logout` deletes the login file, and the card went with it.
+        home = os.path.expanduser("~/.codex")
+        rows.append({"sub": "Codex", "account": "", "pool": None, "windows": [], "note": "",
+                     "login": codex_login(home, True), "problem": trouble("", None, True)})
     return rows, covered
 
 
@@ -1525,7 +1589,8 @@ def claude_install_rows(db, config_dir, services, quiet=False):
         cache_key += ":" + config_dir
     cred, err = claude_credentials(services, [os.path.join(config_dir, ".credentials.json")])
     if err:
-        return [] if quiet else [dict(base, note=err, login=claude_login(config_dir, None, err))]
+        login = claude_login(config_dir, None, err)
+        return [] if quiet else [dict(base, note=err, login=login, problem=trouble(err, None, login["needed"]))]
     oauth = cred["oauth"]
     login = claude_login(config_dir, oauth, "")
 
@@ -1536,6 +1601,7 @@ def claude_install_rows(db, config_dir, services, quiet=False):
     # menu bar exactly when its owner most needed to see it -- so the last good
     # reading stays up, graded STALE, with the reason beside it.
     stale_h = 0.0
+    problem = None
     offline = False
     expires = oauth.get("expiresAt") or 0
     if expires and expires / 1000 < now.timestamp():
@@ -1543,8 +1609,9 @@ def claude_install_rows(db, config_dir, services, quiet=False):
         if oauth is None:
             login = claude_login(config_dir, None, why)
             body, age = cache_get(db, cache_key)
+            problem = trouble(L("로그인 갱신 실패", "could not renew the sign-in"), age, login["needed"])
             if body is None:
-                return [dict(base, note=why, login=login)]
+                return [dict(base, note=why, login=login, problem=problem)]
             stale_h = (age or 0.0) / 3600
             note = why + L(" · 마지막 값 %.0fh 전" % stale_h,
                            " · last reading %.0fh ago" % stale_h)
@@ -1587,13 +1654,14 @@ def claude_install_rows(db, config_dir, services, quiet=False):
                 pass
             else:
                 body, age = cache_get(db, cache_key)     # stale beats nothing
+                problem = trouble(plain_reason(e), age, login["needed"])
                 reason = (f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError)
                           else type(e).__name__)
                 if body is None:
                     hint = ("조회 한도 — 잠시 후 재시도" if getattr(e, "code", None) == 429
                             else "토큰 만료면 claude 재실행, 아니면 endpoint 변경 의심")
                     return [dict(base, note=why if login["needed"] else f"{reason} — {hint}",
-                                 login=login)]
+                                 login=login, problem=problem)]
                 stale_h = (age or 0.0) / 3600
                 note = f"{why if login['needed'] else reason} — 마지막 성공값 사용 ({age / 60:.0f}분 전)"
     elif age and age > 5:
@@ -1645,7 +1713,7 @@ def claude_install_rows(db, config_dir, services, quiet=False):
     if login["daysLeft"] is not None:
         note = (note + " · " if note else "") + L("로그인 %d일 뒤 만료" % login["daysLeft"],
                                                  "login expires in %dd" % login["daysLeft"])
-    return [dict(base, windows=wins, note=note, credit=credit, login=login)]
+    return [dict(base, windows=wins, note=note, credit=credit, login=login, problem=problem)]
 
 
 def agy_bin():
@@ -1680,7 +1748,7 @@ def _agy_usage(exe):
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 text=True, start_new_session=True)
     except OSError:
-        return None, L("agy 실행 실패", "could not run agy")
+        return None, L("agy 명령을 실행하지 못함", "could not run agy")
     try:
         out, _ = proc.communicate(timeout=AGY_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -1689,13 +1757,12 @@ def _agy_usage(exe):
         except OSError:
             pass
         proc.communicate()
-        return None, L("agy usage 응답 지연", "agy usage timed out")
+        return None, L("Antigravity 응답 없음", "Antigravity did not answer")
     try:
         doc = json.loads(out)
         groups = doc["command"]["data"]["groups"]
     except (ValueError, KeyError, TypeError):
-        return None, L("agy usage 를 읽지 못함 — `agy update` 또는 `agy login` 확인",
-                       "could not read agy usage — check `agy update` or `agy login`")
+        return None, L("Antigravity 답을 읽지 못함", "could not read Antigravity's answer")
     return {"account": _agy_account(), "response": {"groups": [
         {"displayName": g.get("name"), "buckets": [
             {"window": b.get("window"), "displayName": b.get("name"),
@@ -1716,14 +1783,28 @@ def agy_rows(db=None, refresh=True):
             return _agy_cached(db, base, L("agy CLI 없음", "agy CLI not installed"))
         body, why = _agy_usage(exe)
         if body is None:
-            return _agy_cached(db, base, why)
+            return _agy_cached(db, base, why, exe)
         if db is not None:
             cache_put(db, "agy_quota", body)
     return _agy_parse(body, base, 0.0, "")
 
 
-def _agy_cached(db, base, why):
+def _agy_signed_out(exe):
+    """The CLI's own word on it; a failure to answer is not a sign-out."""
+    try:
+        r = subprocess.run([exe, "login", "--status"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 1 and "not signed in" in (r.stdout + r.stderr).lower()
+
+
+def _agy_cached(db, base, why, exe=None):
     body, age = cache_get(db, "agy_quota") if db is not None else (None, None)
+    if exe:
+        out = _agy_signed_out(exe)
+        base = dict(base, problem=trouble(why, age, out),
+                    login={"id": "antigravity", "needed": out, "daysLeft": None, "command": "agy login"})
     if body is None:
         return [dict(base, note=why)]
     stale_h = (age or 0.0) / 3600
@@ -2234,6 +2315,19 @@ ICONS = {
     "BLOCKED": '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/>',
     "STALE": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "UNKNOWN": '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>',
+    # beside words
+    "reset": '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
+    "pace": '<path d="M4.5 18a9 9 0 1 1 15 0M12 14l4-5"/>',
+    "ends": '<path d="M6 3h12M6 21h12M7 3v3l5 6 5-6V3M7 21v-3l5-6 5 6v3"/>',
+    "flag": '<path d="M5 21V4M5 4h13l-3 4.5 3 4.5H5"/>',
+    "star": '<path fill="currentColor" d="m12 3 2.7 5.7 6.3.8-4.6 4.3 1.2 6.2L12 17l-5.6 3 1.2-6.2L3 9.5l6.3-.8z"/>',
+    "info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+    "card": '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/>',
+    "bars": '<path d="M5 20v-7M12 20V5M19 20v-10"/>',
+    "out": '<path d="M12 19V5M6 11l6-6 6 6"/>',
+    "in": '<path d="M12 5v14M6 13l6 6 6-6"/>',
+    "again": '<path d="M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5M20 12a8 8 0 0 1-14 5l-2-2M4 20v-5h5"/>',
+    "sum": '<circle cx="12" cy="12" r="9"/><path d="M12 3v9h9"/>',
 }
 STATE_ORDER = ["BLOCKED", "LOW", "STALE", "TIGHT", "UNKNOWN", "GO"]
 
@@ -2380,6 +2474,8 @@ h1{font-size:14px;font-weight:700;margin:0}
 [data-s="UNKNOWN"]{--c:var(--dim)}
 .reserve{margin-top:8px;padding:6px 8px;border-radius:6px;font-size:11px;
  background:color-mix(in srgb,var(--c) 10%,transparent)}
+.note svg,.pace svg,.rlabel svg,.mainbadge svg,.bindchip svg,.soonchip svg,.tok h3 svg,.mix svg{width:1.1em;height:1.1em;
+ vertical-align:-.18em;margin-right:.3em}
 .note{font-size:11px;color:var(--dim);margin-top:8px}
 .tok{margin-top:10px;padding-top:9px;border-top:1px solid var(--line)}
 .tok h3{margin:0 0 7px;font-size:10px;font-weight:700;letter-spacing:.06em;
@@ -2685,6 +2781,8 @@ def render_html(db, rows, consumers, path=None, interactive=False):
         "STALE": L("오래된 값이 있는 구독 있음", "a reading is stale"),
         "UNKNOWN": L("못 읽은 구독 있음 — 카드 확인", "a subscription could not be read"),
     }[worst]
+    if any(r.get("problem") for r in rows):
+        worst, worst_text = "LOW", L("값을 새로 받지 못하는 구독 있음", "a subscription is not updating")
     selectable = {sub for sub, _, _ in groups if not sub.startswith(("Antigravity", "OpenCode"))}
 
     # the subscription being burned below its own reserve floor, if any. This is
@@ -2730,7 +2828,7 @@ def render_html(db, rows, consumers, path=None, interactive=False):
 
     for sub, account, group in groups:
         is_main = sub == main
-        badge = f'<span class="mainbadge">{L("메인", "MAIN")}</span>' if is_main else ""
+        badge = f'<span class="mainbadge">{icon("star")}{L("메인", "MAIN")}</span>' if is_main else ""
         p.append(f'<section class="card{" ismain" if is_main else ""}"><div class="card-head">'
                  f'<span class="sub">{vendor_icon(sub)}{esc(sub)}{badge}</span>'
                  f'<span class="who">{esc(account)}</span></div>')
@@ -2742,6 +2840,9 @@ def render_html(db, rows, consumers, path=None, interactive=False):
             p.append(f'<div class="reserve status" data-s="{rs[0]}">{icon(rs[0])}'
                      f'<span>{esc(rs[1])}</span></div>')
         bind = binding_window([w for r in group for w in r["windows"]])
+        problem = next((r["problem"] for r in group if r.get("problem")), None)
+        if problem:
+            p.append(f'<div class="reserve status" data-s="LOW">{icon("TIGHT")}<span>{esc(problem)}</span></div>')
         for r in group:
             if r.get("pool"):
                 p.append(f'<div class="pool">{esc(r["pool"])}</div>')
@@ -2752,33 +2853,33 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                 if w["resets"]:
                     when, left = fmt_reset(w["resets"])
                     reset_row = (f'<div class="resetrow{" soon" if soon else ""}">'
-                                 f'<span class="rlabel">{L("리셋", "resets")}</span>'
+                                 f'<span class="rlabel">{icon("reset")}{L("리셋", "resets")}</span>'
                                  f'<span class="rwhen">{esc(when)}</span>'
                                  f'<span class="rleft">{esc(left)}</span></div>')
                 else:
                     reset_row = ""
-                pace = (f'<div class="pace">{L(f"1시간에 {rate:.1f}%p씩 쓰는 중", f"using {rate:.1f} points an hour")}</div>' if rate else "")
+                pace = (f'<div class="pace">{icon("pace")}{L(f"1시간에 {rate:.1f}%p씩 쓰는 중", f"using {rate:.1f} points an hour")}</div>' if rate else "")
                 out = runs_out_text(runs_out(db, sub, r.get("pool"), w))
                 if out:
-                    pace += f'<div class="pace">{esc(out)}</div>'
+                    pace += f'<div class="pace">{icon("ends")}{esc(out)}</div>'
                 p.append(
                     f'<div class="win" data-s="{state}">'
                     f'<div class="win-head"><span class="win-name">{esc(shown_name(w["name"]))}'
-                    + (f'<span class="soonchip">{L("회복 임박", "recovering")}</span>' if soon
-                       else f'<span class="bindchip">{L("먼저 끝남", "ends first")}</span>'
+                    + (f'<span class="soonchip">{icon("reset")}{L("회복 임박", "recovering")}</span>' if soon
+                       else f'<span class="bindchip">{icon("flag")}{L("먼저 끝남", "ends first")}</span>'
                        if w is bind and state != "GO" else '') +
                     f'</span><span class="pct">{w["remaining"]:.0f}%</span></div>'
                     f'<div class="bar"><i style="width:{max(0, min(100, w["remaining"])):.0f}%"></i></div>'
                     f'<div class="status">{icon(state)}<span>'
                     f'{esc(pace_text(w) or why)}</span></div>{reset_row}{pace}</div>')
-            if r.get("note"):
-                p.append(f'<div class="note">{esc(r["note"])}</div>')
+            if r.get("note") and not problem:
+                p.append(f'<div class="note">{icon("info")}{esc(r["note"])}</div>')
         credits = credit_view(db, sub, next((r["credit"] for r in group if r.get("credit")), None))
         if credits:
-            p.append(f'<div class="note">{esc(credit_text(credits))}</div>')
+            p.append(f'<div class="note">{icon("card")}{esc(credit_text(credits))}</div>')
         tv = token_view(db, sub, [w for r in group for w in r["windows"]])
         if tv:
-            p.append(f'<div class="tok"><h3>{L("토큰 사용량 (이 컴퓨터 기록)", "Tokens (this machine)")}</h3>')
+            p.append(f'<div class="tok"><h3>{icon("bars")}{L("토큰 사용량 (이 컴퓨터 기록)", "Tokens (this machine)")}</h3>')
             for t in tv:
                 w = t["window"]
                 p.append(f'<div class="tokwin" data-s="{w["verdict"][0]}">'
@@ -2801,10 +2902,10 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                 if t["total"]:
                     p.append(spark(t["hours"], w["minutes"]))
                     p.append(f'<div class="mix">'
-                             f'<span>{L("사용", "spent")} <b>{human_tokens(t["total"])}</b></span>'
-                             f'<span>{L("출력", "output")} <b>{human_tokens(t["spent"]["output"])}</b></span>'
-                             f'<span>{L("새 입력", "fresh input")} <b>{human_tokens(t["billable"] - t["spent"]["output"])}</b></span>'
-                             f'<span>{L("캐시 재사용", "cache hits")} <b>{t["cache_pct"]:.0f}%</b></span>'
+                             f'<span>{icon("sum")}{L("사용", "spent")} <b>{human_tokens(t["total"])}</b></span>'
+                             f'<span>{icon("out")}{L("출력", "output")} <b>{human_tokens(t["spent"]["output"])}</b></span>'
+                             f'<span>{icon("in")}{L("새 입력", "fresh input")} <b>{human_tokens(t["billable"] - t["spent"]["output"])}</b></span>'
+                             f'<span>{icon("again")}{L("캐시 재사용", "cache hits")} <b>{t["cache_pct"]:.0f}%</b></span>'
                              f'</div>')
                 else:
                     p.append(f'<div class="tokempty">'
@@ -3142,6 +3243,7 @@ def main(argv):
                          for r in g for w in r["windows"]],
                      "note": next((r["note"] for r in g if r.get("note")), ""),
                      "login": next((r["login"] for r in g if r.get("login")), None),
+                     "problem": next((r["problem"] for r in g if r.get("problem")), None),
                      "credits": credit_view(db, sub, next((r["credit"] for r in g if r.get("credit")), None))}
                     for sub, account, g in group_by_subscription(rows, main)],
                 "runningCodex": [{"home": h, "count": n} for h, n in consumers.most_common()],
@@ -3200,6 +3302,8 @@ def main(argv):
                     "login": L("로그인…", "Sign in…"),
                     "loginShort": L("로그인", "sign in"),
                     "loginNeeded": L("로그인 만료", "Login expired"),
+                    "retry": L("다시 확인", "Try again"),
+                    "loginClose": L("로그인됨. 이 창은 닫아도 됩니다.", "Signed in. You can close this window."),
                     "loginWaiting": L("로그인 대기 중 — 끝나면 자동 반영", "waiting for sign-in — updates by itself"),
                     "notifLoginBody": L("{sub} 로그인이 만료됐다. dipstick 을 눌러 로그인한다.",
                                         "{sub} needs a new sign-in. Click dipstick to do it."),

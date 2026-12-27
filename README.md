@@ -162,10 +162,16 @@ its own snapshot over the others: if the snapshot is older than the last
 rotation, its refresh token is already dead, and without the hand-off every
 reader would be logged out again after each restore. If a refresh does fail,
 the last good reading stays on the card, graded STALE, with the reason beside
-it. When a login does run out, the menu bar shows *sign in* instead of a frozen
-figure, a notification goes out, and the card gets a button that runs
-`claude auth login` in Terminal. Finish it there or anywhere else and the card
-goes live by itself. You are also told three days ahead.
+it.
+
+**When a card stops updating.** Each subscription is watched on its own. One
+that has had no fresh reading for 15 minutes gets a warning triangle in the menu
+bar, dimmed figures, and a line on its card saying why and how old they are. One
+that is signed out says *sign in* in the menu bar at once, sends a notification,
+and its card gets a button that runs that vendor's own sign-in in Terminal
+(`claude auth login`, `codex login` or `agy login`). Finish it there or anywhere
+else and the card goes live by itself. For Claude you are also told three days
+ahead.
 
 ## Use
 

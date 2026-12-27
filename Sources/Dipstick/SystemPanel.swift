@@ -112,7 +112,7 @@ struct SystemPanel: View {
         VStack(alignment: .leading, spacing: 5) {
             if tabs.count > 1 { tabRow.padding(.bottom, 5) }
             HStack(spacing: 7) {
-                Image(systemName: symbol).frame(width: 20).font(.system(size: 15, weight: .medium)).foregroundStyle(tint)
+                Image(systemName: symbol(metric)).frame(width: 20).font(.system(size: 15, weight: .medium)).foregroundStyle(tint)
                 Text(title).font(.dsTitle)
                 Spacer()
                 Picker("", selection: $monitor.span) {
@@ -140,6 +140,8 @@ struct SystemPanel: View {
             ForEach(tabs) { m in
                 Button { if m != metric { onSelect(m) } } label: {
                     VStack(spacing: 3) {
+                        Image(systemName: symbol(m)).font(.system(size: 12)).frame(height: 14)
+                            .foregroundStyle(m == metric ? tint : Color.secondary).accessibilityHidden(true)
                         Text(m.label).font(.system(size: 10.5, weight: m == metric ? .bold : .regular))
                             .foregroundStyle(m == metric ? Color.primary : Color.secondary)
                         ZStack(alignment: .bottom) {
@@ -169,7 +171,7 @@ struct SystemPanel: View {
         }
     }
 
-    private var symbol: String {
+    private func symbol(_ metric: Metric) -> String {
         switch metric {
         case .cpu: return "cpu"
         case .gpu: return "display"
@@ -187,33 +189,33 @@ struct SystemPanel: View {
         switch metric {
         case .cpu:
             head([(r.system, .dsWarm), (r.user, tint)], r.cpu) {
-                fact(monitor.temperature.map { String(format: "%.0f°C", $0) }, t("온도", "Temperature"))
-                fact(clockAll.map { String(format: "%.2f GHz", $0 / 1000) }, t("속도", "Speed"))
-                fact(uptime, t("켜진 시간", "Uptime"))
+                fact(monitor.temperature.map { String(format: "%.0f°C", $0) }, "thermometer.medium", t("온도", "Temperature"))
+                fact(clockAll.map { String(format: "%.2f GHz", $0 / 1000) }, "speedometer", t("속도", "Speed"))
+                fact(uptime, "clock", t("켜진 시간", "Uptime"))
             }
         case .gpu:
             head([(r.gpu ?? 0, tint)], r.gpu) {
-                fact(monitor.temperature.map { String(format: "%.0f°C", $0) }, t("온도", "Temperature"))
+                fact(monitor.temperature.map { String(format: "%.0f°C", $0) }, "thermometer.medium", t("온도", "Temperature"))
             }
         case .gmem:
             head([(r.gpuMemUsed ?? 0, tint)], r.gpuMemUsed) {
-                fact(r.gpuMem.map { bytes($0, 1024) }, t("사용 중", "In use"))
-                fact(bytes(r.gpuMemHeld, 1024), t("할당됨", "Allocated"))
-                fact(bytes(r.gpuMemMax, 1024), t("권장 최대", "Recommended max"))
+                fact(r.gpuMem.map { bytes($0, 1024) }, "chart.pie", t("사용 중", "In use"))
+                fact(bytes(r.gpuMemHeld, 1024), "tray.full", t("할당됨", "Allocated"))
+                fact(bytes(r.gpuMemMax, 1024), "arrow.up.to.line", t("권장 최대", "Recommended max"))
             }
         case .ram:
             let k = 100 / max(1, r.memTotal)
             head([(r.app * k, tint), (r.wired * k, .dsWarm), (r.compressed * k, .dsThird)], r.mem) {
-                fact(bytes(r.memUsed, 1024), t("사용 중", "Usage"))
-                fact(r.memLevel.map { "\(Int($0))%" }, t("메모리 압력", "Memory pressure"))
-                fact(bytes(r.swapUsed, 1024), t("스왑", "Swap"))
+                fact(bytes(r.memUsed, 1024), "chart.pie", t("사용 중", "Usage"))
+                fact(r.memLevel.map { "\(Int($0))%" }, "barometer", t("메모리 압력", "Memory pressure"))
+                fact(bytes(r.swapUsed, 1024), "arrow.left.arrow.right", t("스왑", "Swap"))
             }
         case .ssd:
             head([(r.diskUsed, tint)], r.diskUsed) {
-                fact(bytes(r.diskFree), t("남음", "Free"))
-                fact(bytes(r.diskTotal - r.diskFree), t("사용 중", "Used"))
-                fact(rate(r.disk.b), t("쓰기", "Write"))
-                fact(rate(r.disk.a), t("읽기", "Read"))
+                fact(bytes(r.diskFree), "circle.dashed", t("남음", "Free"))
+                fact(bytes(r.diskTotal - r.diskFree), "chart.pie", t("사용 중", "Used"))
+                fact(rate(r.disk.b), "square.and.pencil", t("쓰기", "Write"))
+                fact(rate(r.disk.a), "book", t("읽기", "Read"))
             }
         case .net:
             VStack(alignment: .leading, spacing: 9) {
@@ -222,15 +224,15 @@ struct SystemPanel: View {
                     flow("arrow.down", r.net.b, tint, t("다운로드", "Download"))
                 }
                 HStack(spacing: 0) {
-                    fact(monitor.pings.isEmpty ? nil : monitor.latency != nil ? t("온라인", "Online") : t("오프라인", "Offline"), t("인터넷", "Internet"))
-                    fact(monitor.latency.map { String(format: "%.0f ms", $0) }, t("응답 시간", "Latency"))
-                    fact(monitor.jitter.map { String(format: "%.0f ms", $0) }, t("응답 편차", "Jitter"))
+                    fact(monitor.pings.isEmpty ? nil : monitor.latency != nil ? t("온라인", "Online") : t("오프라인", "Offline"), "globe", t("인터넷", "Internet"))
+                    fact(monitor.latency.map { String(format: "%.0f ms", $0) }, "timer", t("응답 시간", "Latency"))
+                    fact(monitor.jitter.map { String(format: "%.0f ms", $0) }, "waveform.path", t("응답 편차", "Jitter"))
                 }
             }
         case .bat:
             head([(r.battery ?? 0, tint)], r.battery) {
-                fact(r.charging ? t("전원 연결", "Plugged in") : t("배터리 사용", "On battery"), t("상태", "State"))
-                fact(r.batteryMinutes.map { "\($0 / 60):" + String(format: "%02d", $0 % 60) },
+                fact(r.charging ? t("전원 연결", "Plugged in") : t("배터리 사용", "On battery"), "powerplug", t("상태", "State"))
+                fact(r.batteryMinutes.map { "\($0 / 60):" + String(format: "%02d", $0 % 60) }, "clock",
                      r.charging ? t("완충까지", "Until full") : t("남은 시간", "Remaining"))
             }
         }
@@ -250,7 +252,7 @@ struct SystemPanel: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer(minLength: 6)
                 if let words = levelWords(level) {
-                    Text(words).font(.system(size: 10.5, weight: .semibold))
+                    Label(words, systemImage: "exclamationmark.triangle.fill").labelStyle(.tight).font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(level == "TIGHT" ? Color.black : .white)
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(level == "TIGHT" ? Color.yellow : Color(nsColor: alarmPlate(level) ?? .systemRed),
@@ -278,9 +280,9 @@ struct SystemPanel: View {
         }
     }
 
-    private func fact(_ value: String?, _ label: String) -> some View {
+    private func fact(_ value: String?, _ icon: String, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(label).font(.system(size: 9)).foregroundStyle(.secondary)
+            Label(label, systemImage: icon).labelStyle(.tight).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
             Text(value ?? "–").font(.system(size: 11.5, weight: .medium).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
         }
         .padding(.trailing, 6)
@@ -335,13 +337,13 @@ struct SystemPanel: View {
                 }
             }
             .frame(height: 26).padding(.top, 4)
-            section(t("상세", "Details"))
-            row(t("시스템", "System"), pct(r.system), .dsWarm)
-            row(t("사용자", "User"), pct(r.user), tint)
-            row(t("쉬는 중", "Idle"), pct(max(0, 100 - r.system - r.user)), .gray)
-            if let e = mean(true) { row(t("효율 코어", "Efficiency cores"), pct(e) + mhz(monitor.clock.efficiency), tint) }
-            if let p = mean(false) { row(t("성능 코어", "Performance cores"), pct(p) + mhz(monitor.clock.performance), .dsThird) }
-            section(t("평균 부하", "Average load"))
+            section("list.bullet", t("상세", "Details"))
+            row("", t("시스템", "System"), pct(r.system), .dsWarm)
+            row("", t("사용자", "User"), pct(r.user), tint)
+            row("", t("쉬는 중", "Idle"), pct(max(0, 100 - r.system - r.user)), .gray)
+            if let e = mean(true) { row("leaf", t("효율 코어", "Efficiency cores"), pct(e) + mhz(monitor.clock.efficiency), tint) }
+            if let p = mean(false) { row("bolt", t("성능 코어", "Performance cores"), pct(p) + mhz(monitor.clock.performance), .dsThird) }
+            section("chart.bar", t("평균 부하", "Average load"))
             HStack {
                 ForEach(Array(zip([1, 5, 15], r.load)), id: \.0) { n, v in
                     VStack(spacing: 1) {
@@ -352,46 +354,46 @@ struct SystemPanel: View {
                 }
             }
         case .ram:
-            section(t("상세", "Details"))
-            row(t("앱", "App"), bytes(r.app, 1024), tint)
-            row(t("시스템 전용", "Wired"), bytes(r.wired, 1024), .dsWarm)
-            row(t("압축됨", "Compressed"), bytes(r.compressed, 1024), .dsThird)
-            row(t("남음", "Free"), bytes(max(0, r.memTotal - r.memUsed), 1024), .gray)
-            if let v = r.gpuMem { row(t("GPU가 쓰는 메모리", "Used by the GPU"), bytes(v, 1024)) }
-            row(t("메모리 압력", "Memory pressure"),
+            section("list.bullet", t("상세", "Details"))
+            row("", t("앱", "App"), bytes(r.app, 1024), tint)
+            row("", t("시스템 전용", "Wired"), bytes(r.wired, 1024), .dsWarm)
+            row("", t("압축됨", "Compressed"), bytes(r.compressed, 1024), .dsThird)
+            row("circle.dashed", t("남음", "Free"), bytes(max(0, r.memTotal - r.memUsed), 1024), .gray)
+            if let v = r.gpuMem { row("display", t("GPU가 쓰는 메모리", "Used by the GPU"), bytes(v, 1024)) }
+            row("barometer", t("메모리 압력", "Memory pressure"),
                 r.pressure >= 4 ? t("위험", "Critical") : r.pressure >= 2 ? t("경고", "Warning") : t("정상", "Normal"))
         case .ssd:
-            section(t("상세", "Details"))
-            row(t("부팅 후 읽기", "Read since start"), bytes(r.diskTotals.a))
-            row(t("부팅 후 쓰기", "Written since start"), bytes(r.diskTotals.b))
-            if let c = monitor.temperature { row(t("온도", "Temperature"), String(format: "%.0f°C", c)) }
+            section("list.bullet", t("상세", "Details"))
+            row("book", t("부팅 후 읽기", "Read since start"), bytes(r.diskTotals.a))
+            row("square.and.pencil", t("부팅 후 쓰기", "Written since start"), bytes(r.diskTotals.b))
+            if let c = monitor.temperature { row("thermometer.medium", t("온도", "Temperature"), String(format: "%.0f°C", c)) }
         case .net:
-            section(t("연결 기록 (45분)", "Connectivity (45 min)"))
+            section("wifi", t("연결 기록 (45분)", "Connectivity (45 min)"))
             cells
-            section(t("상세", "Details"))
-            row(t("부팅 후 업로드", "Uploaded since start"), bytes(r.netTotals.a), .dsWarm)
-            row(t("부팅 후 다운로드", "Downloaded since start"), bytes(r.netTotals.b), tint)
-            row(t("연결 방식", "Interface"), monitor.link.device.isEmpty ? "–" : monitor.link.name.isEmpty ? monitor.link.device : "\(monitor.link.name) (\(monitor.link.device))")
-            if !monitor.link.mac.isEmpty && !monitor.masked { row(t("MAC 주소", "MAC address"), monitor.link.mac) }
-            row(t("내부 IP", "Local IP"), monitor.link.address.isEmpty ? "–" : monitor.masked ? "10.0.0.2" : monitor.link.address)
-            row(t("공인 IP", "Public IP"), monitor.masked ? "203.0.113.7" : monitor.publicIP ?? "–")
+            section("list.bullet", t("상세", "Details"))
+            row("", t("부팅 후 업로드", "Uploaded since start"), bytes(r.netTotals.a), .dsWarm)
+            row("", t("부팅 후 다운로드", "Downloaded since start"), bytes(r.netTotals.b), tint)
+            row("cable.connector", t("연결 방식", "Interface"), monitor.link.device.isEmpty ? "–" : monitor.link.name.isEmpty ? monitor.link.device : "\(monitor.link.name) (\(monitor.link.device))")
+            if !monitor.link.mac.isEmpty && !monitor.masked { row("number", t("MAC 주소", "MAC address"), monitor.link.mac) }
+            row("house", t("내부 IP", "Local IP"), monitor.link.address.isEmpty ? "–" : monitor.masked ? "10.0.0.2" : monitor.link.address)
+            row("globe", t("공인 IP", "Public IP"), monitor.masked ? "203.0.113.7" : monitor.publicIP ?? "–")
         case .bat:
-            section(t("상세", "Details"))
-            if let v = r.batteryHealth { row(t("최대 용량", "Health"), pct(v)) }
-            if let v = r.batteryCycles { row(t("충전 횟수", "Cycles"), "\(v)") }
-            if let v = monitor.temperature { row(t("온도", "Temperature"), String(format: "%.0f°C", v)) }
+            section("list.bullet", t("상세", "Details"))
+            if let v = r.batteryHealth { row("heart", t("최대 용량", "Health"), pct(v)) }
+            if let v = r.batteryCycles { row("arrow.triangle.2.circlepath", t("충전 횟수", "Cycles"), "\(v)") }
+            if let v = monitor.temperature { row("thermometer.medium", t("온도", "Temperature"), String(format: "%.0f°C", v)) }
         case .gpu:
             if let v = r.gpuMem {
-                section(t("상세", "Details"))
-                row(t("GPU 메모리", "GPU memory"), bytes(v, 1024) + " / " + bytes(r.gpuMemMax, 1024))
+                section("list.bullet", t("상세", "Details"))
+                row("square.stack.3d.up", t("GPU 메모리", "GPU memory"), bytes(v, 1024) + " / " + bytes(r.gpuMemMax, 1024))
             }
         case .gmem:
-            section(t("Mac 전체 메모리", "Unified memory"))
-            row(t("전체", "Total"), bytes(r.memTotal, 1024))
-            row(t("전체 사용 중", "In use, all"), bytes(r.memUsed, 1024))
-            row(t("남음", "Free"), bytes(max(0, r.memTotal - r.memUsed), 1024))
-            row(t("GPU 사용률", "GPU load"), r.gpu.map(pct) ?? "–")
-            if let c = monitor.temperature { row(t("GPU 온도", "GPU temperature"), String(format: "%.0f°C", c)) }
+            section("memorychip", t("Mac 전체 메모리", "Unified memory"))
+            row("memorychip", t("전체", "Total"), bytes(r.memTotal, 1024))
+            row("chart.pie", t("전체 사용 중", "In use, all"), bytes(r.memUsed, 1024))
+            row("circle.dashed", t("남음", "Free"), bytes(max(0, r.memTotal - r.memUsed), 1024))
+            row("display", t("GPU 사용률", "GPU load"), r.gpu.map(pct) ?? "–")
+            if let c = monitor.temperature { row("thermometer.medium", t("GPU 온도", "GPU temperature"), String(format: "%.0f°C", c)) }
         }
     }
 
@@ -409,13 +411,18 @@ struct SystemPanel: View {
         .frame(height: 12)
     }
 
-    private func section(_ title: String) -> some View {
-        Text(title).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 9)
+    private func section(_ icon: String, _ title: String) -> some View {
+        Label(title, systemImage: icon).labelStyle(.tight).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 9)
     }
 
-    private func row(_ label: String, _ value: String, _ c: Color? = nil) -> some View {
+    private func row(_ icon: String, _ label: String, _ value: String, _ c: Color? = nil) -> some View {
         HStack(spacing: 6) {
-            if let c { Capsule().fill(c).frame(width: 3, height: 11) }
+            // A colour is a key to the graph above; the rest get a picture.
+            if let c {
+                Capsule().fill(c).frame(width: 3, height: 11)
+            } else if !icon.isEmpty {
+                Image(systemName: icon).font(.system(size: 9.5)).foregroundStyle(.secondary).frame(width: 13).accessibilityHidden(true)
+            }
             Text(label).font(.system(size: 11.5))
             Spacer(minLength: 8)
             Text(value).font(.system(size: 11.5, weight: .medium).monospacedDigit()).lineLimit(1).textSelection(.enabled)
@@ -425,7 +432,7 @@ struct SystemPanel: View {
     // MARK: bottom
 
     @ViewBuilder private var processes: some View {
-        section(t("많이 쓰는 앱", "Top apps"))
+        section("square.grid.2x2", t("많이 쓰는 앱", "Top apps"))
         if metric == .net || metric == .ssd {
             HStack(spacing: 0) {
                 Spacer()

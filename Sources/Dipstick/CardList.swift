@@ -94,7 +94,7 @@ struct CardList<Card: View, Tail: View>: View {
             VendorBadge(sub: sub.sub)
             Text(sub.sub).font(.dsTitle)
             Spacer()
-            Image(systemName: sub.isMain ? "pin.fill" : "line.3.horizontal")
+            Image(systemName: sub.isMain ? "star.fill" : "line.3.horizontal")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 11)
