@@ -176,12 +176,13 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
     let nameFont = NSFont.systemFont(ofSize: 8.5, weight: .medium)
     let unitFont = NSFont.systemFont(ofSize: 8.5, weight: .medium)
     let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
-    let pinFont = NSFont.systemFont(ofSize: 7.5, weight: .bold)
+    let pinMark = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 8, weight: .semibold).applying(.init(paletteColors: [.labelColor])))
     let height: CGFloat = 22, logoSize: CGFloat = 15, dot: CGFloat = 7.5, figureGap: CGFloat = 6
     let valueY = 2 - abs(valueFont.descender)
 
     struct Figure { let unit, value: NSAttributedString; let state: String; let width: CGFloat }
-    struct Column { let title: NSAttributedString; let state: String; let pin: NSAttributedString?; let figures: [Figure]; let width: CGFloat }
+    struct Column { let title: NSAttributedString; let state: String; let pin: NSImage?; let figures: [Figure]; let width: CGFloat }
 
     func figure(_ unit: String, _ value: String, _ state: String) -> Figure {
         let ink: NSColor = alarmPlate(state) == nil ? .labelColor : .white
@@ -198,13 +199,11 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
         if signIn, groups.contains(where: { $0.sub == sub.key }) { continue }
         let title = NSAttributedString(string: lane.title + (lane.credit.map { "  " + $0 } ?? ""),
                                        attributes: [.font: nameFont, .foregroundColor: NSColor.labelColor, .kern: 0.5])
-        // Pinned: this one pool takes every launch. A filled pill, because a
-        // coloured word at 8pt washes out against the translucent bar.
-        let pin = pinned && sub.isMain && !again
-            ? NSAttributedString(string: "PIN", attributes: [.font: pinFont, .foregroundColor: NSColor.controlBackgroundColor, .kern: 0.5]) : nil
+        // Pinned: this one pool takes every launch.
+        let pin = pinned && sub.isMain && !again ? pinMark : nil
         let figures = signIn ? [figure("", loginText, "LOW")]
             : lane.windows.map { figure(spanLabel($0.minutes), "\(Int($0.remaining.rounded()))%", $0.state) }
-        let top = dot + title.size().width + (pin.map { $0.size().width + 12 } ?? 0)
+        let top = dot + title.size().width + (pin.map { $0.size.width + 3 } ?? 0)
         let bottom = figures.reduce(0) { $0 + $1.width } + figureGap * CGFloat(max(0, figures.count - 1))
         let column = Column(title: title, state: signIn ? "LOW" : lane.state, pin: pin, figures: figures, width: ceil(max(top, bottom)))
         // Families of one subscription share its logo while they stand together.
@@ -250,11 +249,8 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
                 NSBezierPath(ovalIn: NSRect(x: x, y: y + size.height / 2 - 2.5, width: 5, height: 5)).fill()
                 column.title.draw(at: NSPoint(x: x + dot, y: y))
                 if let pin = column.pin {
-                    let p = pin.size(), pill = NSRect(x: x + dot + size.width + 4, y: y + (size.height - p.height - 1.5) / 2 - 0.5,
-                                                      width: p.width + 8, height: p.height + 1.5)
-                    NSColor.labelColor.setFill()
-                    NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
-                    pin.draw(at: NSPoint(x: pill.minX + 4, y: pill.minY + 0.5))
+                    pin.draw(in: NSRect(x: x + dot + size.width + 3, y: y + (size.height - pin.size.height) / 2,
+                                        width: pin.size.width, height: pin.size.height))
                 }
                 var fx = x
                 for f in column.figures {
