@@ -85,11 +85,10 @@ struct Running: Decodable {
 
 // MARK: - Status bar rendering
 
-/// Menu bar space is scarce, so a subscription is shown by the part of its name
-/// that distinguishes it from the others rather than its full label.
+/// Menu bar space is scarce: the vendor alone, without the plan.
 func shortName(_ sub: String) -> String {
     let words = sub.split(separator: " ")
-    if sub.hasPrefix("Codex") { return String(words.last ?? "CODEX").uppercased() }
+    if sub.hasPrefix("Codex") { return "CODEX" }
     if sub.hasPrefix("Claude") { return "CLAUDE" }
     if sub.hasPrefix("Antigravity") { return "AGY" }
     return String(words.first ?? "?").uppercased()
@@ -139,12 +138,14 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
 
     struct Column {
         let state: String
+        let logo: NSImage?
         let name: NSAttributedString
         let value: NSAttributedString
         let pin: NSAttributedString?
         let width: CGFloat
     }
     let dot: CGFloat = 7.5          // green or yellow, ahead of the name; trouble gets a plate instead
+    let logoSize: CGFloat = 15, logoGap: CGFloat = 4
     var columns: [Column] = []
 
     for sub in subs {
@@ -175,8 +176,9 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
         let name = NSAttributedString(string: shortName(sub.sub), attributes: [.font: nameFont, .foregroundColor: ink, .kern: 0.6])
         let nameBlock = dot + name.size().width
             + (pin.map { $0.size().width + pinPadX * 2 + pinGap } ?? 0)
-        columns.append(Column(state: state, name: name, value: value, pin: pin,
-                              width: max(nameBlock, value.size().width)))
+        let logo = Logos.glyph(sub.sub)
+        columns.append(Column(state: state, logo: logo, name: name, value: value, pin: pin,
+                              width: max(nameBlock, value.size().width) + (logo == nil ? 0 : logoSize + logoGap)))
     }
     guard !columns.isEmpty else {
         let empty = NSImage(size: NSSize(width: 46, height: height))
@@ -189,9 +191,9 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
         return empty
     }
 
-    // One plate behind all of them, with a mark: these are AI quotas, not
-    // another row of system readings.
-    let mark = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
+    // One plate behind all of them, with the vendors' logos or else a mark: these
+    // are AI quotas, not another row of system readings.
+    let mark = columns.contains { $0.logo != nil } ? nil : NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 10.5, weight: .regular).applying(.init(paletteColors: [.labelColor])))
     let lead: CGFloat = 6 + (mark.map { $0.size.width + 5 } ?? 0), tail: CGFloat = 7
     let total = lead + columns.reduce(0) { $0 + $1.width } + gap * CGFloat(columns.count - 1) + tail
@@ -202,11 +204,18 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
         if let mark {
             mark.draw(in: NSRect(x: 6, y: (height - mark.size.height) / 2, width: mark.size.width, height: mark.size.height))
         }
-        var x = lead
+        var left = lead
         for column in columns {
             if let plate = alarmPlate(column.state) {
                 plate.setFill()
-                NSBezierPath(roundedRect: NSRect(x: x - 3.5, y: 1, width: column.width + 7, height: height - 2), xRadius: 4, yRadius: 4).fill()
+                NSBezierPath(roundedRect: NSRect(x: left - 3.5, y: 1, width: column.width + 7, height: height - 2), xRadius: 4, yRadius: 4).fill()
+            }
+            var x = left, width = column.width
+            if let logo = column.logo {
+                logo.drawInk(alarmPlate(column.state) == nil ? .labelColor : .white,
+                             in: NSRect(x: x, y: (height - logoSize) / 2, width: logoSize, height: logoSize))
+                x += logoSize + logoGap
+                width -= logoSize + logoGap
             }
             let nameSize = column.name.size(), valueSize = column.value.size()
             // Positions come from the font metrics rather than tuned constants:
@@ -218,7 +227,7 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
             let pinSize = column.pin?.size() ?? .zero
             let pillW = column.pin != nil ? pinSize.width + pinPadX * 2 : 0
             let block = dot + nameSize.width + (column.pin != nil ? pinGap + pillW : 0)
-            let nameX = x + (column.width - block) / 2 + dot
+            let nameX = x + (width - block) / 2 + dot
             colour(for: column.state).setFill()
             if alarmPlate(column.state) != nil { NSColor.white.setFill() }
             NSBezierPath(ovalIn: NSRect(x: nameX - dot, y: nameY + nameSize.height / 2 - 2.5, width: 5, height: 5)).fill()
@@ -232,8 +241,8 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
                 NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2, yRadius: pillH / 2).fill()
                 pin.draw(at: NSPoint(x: pillRect.minX + pinPadX, y: pillRect.minY + 0.5))
             }
-            column.value.draw(at: NSPoint(x: x + (column.width - valueSize.width) / 2, y: valueY))
-            x += column.width + gap
+            column.value.draw(at: NSPoint(x: x + (width - valueSize.width) / 2, y: valueY))
+            left += column.width + gap
         }
     }
     image.lockFocus()

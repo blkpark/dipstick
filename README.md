@@ -200,6 +200,8 @@ on or off; CPU, RAM, SSD and NET start on.
   is working in, which is what a local model fills. The ceiling is not reserved:
   with little RAM free, less will fit. It does not appear on Macs with a separate
   graphics card.
+- Logos come from the vendors' apps installed on your Mac; dipstick ships none, and
+  shows a plain symbol where the app is missing.
 - Items that are off are not read at all, and nothing is read while the display
   sleeps, so graphs only count time the screen was on.
 - Graphs live in memory and start over when the app restarts.

@@ -64,19 +64,26 @@ func vendorTint(_ sub: String) -> NSColor {
 struct VendorBadge: View {
     let sub: String
 
-    /// Generic symbols, not the vendors' logos.
+    /// Stands in when the vendor's app, and so its logo, is not on this Mac.
     private var symbol: String {
         sub.hasPrefix("Claude") ? "asterisk" : sub.hasPrefix("Codex") ? "terminal"
             : sub.hasPrefix("Antigravity") ? "arrow.up" : "curlybraces"
     }
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 13, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: 26, height: 26)
-            .background(Color(nsColor: vendorTint(sub)).gradient, in: RoundedRectangle(cornerRadius: 7))
-            .accessibilityHidden(true)
+        Group {
+            if let icon = Logos.icon(sub) {
+                Image(nsImage: icon).resizable().interpolation(.high)
+                    .frame(width: 32, height: 32).padding(-3)        // app icons carry their own margin
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(Color(nsColor: vendorTint(sub)).gradient, in: RoundedRectangle(cornerRadius: 7))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
