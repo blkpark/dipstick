@@ -736,7 +736,7 @@ extension AppDelegate {
                           to: out.appendingPathComponent("bar-system.png"))
             if m == .cpu {
                 var bad = mon.now
-                bad.system = 40; bad.user = 58; bad.gpu = 86; bad.pressure = 2; bad.diskFree = 3; bad.diskTotal = 100
+                bad.cpu = 98; bad.gpu = 86; bad.pressure = 2; bad.diskFree = 3; bad.diskTotal = 100
                 self.writePNG(renderSystemStrip([.cpu, .gpu, .ram, .ssd], bad, appearance: win.appearance).0, scale: 2,
                               to: out.appendingPathComponent("bar-levels.png"))
             }
@@ -937,6 +937,8 @@ extension AppDelegate {
         hook.makeKeyAndOrderFront(nil)
         popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+        // Icons carry their names as tooltips, and this app is hardly ever the active one.
+        popover.contentViewController?.view.window?.allowsToolTipsWhenApplicationIsInactive = true
         refresh()
     }
 

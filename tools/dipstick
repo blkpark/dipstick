@@ -3253,6 +3253,7 @@ def main(argv):
                 "langSetting": get_setting(db, "lang") or "auto",
                 "strings": {
                     "setAsMain": L("메인으로 지정", "Set as main"),
+                    "isMain": L("메인 구독 — 누르면 해제", "Main subscription — click to unset"),
                     "useCodex": L("이 Codex 사용", "Use this Codex"),
                     "unsetMain": L("메인 해제", "Unset as main"),
                     "openDashboard": L("자세히 보기", "Dashboard"),

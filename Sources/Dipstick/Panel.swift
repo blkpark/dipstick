@@ -72,10 +72,12 @@ extension LabelStyle where Self == TightLabel {
     static var tight: TightLabel { TightLabel() }
 }
 
-/// A plain icon button that shows it can be pressed.
+/// A plain icon button that shows it can be pressed, and names itself under the pointer.
 struct IconButton: View {
     let symbol: String, label: String
     var busy = false
+    var tint = Color.primary
+    var size: CGFloat = 11
     let action: () -> Void
     @State private var over = false
     @Environment(\.accessibilityReduceMotion) private var still
@@ -92,14 +94,15 @@ struct IconButton: View {
                     Image(systemName: symbol).opacity(busy ? 0.4 : 1)
                 }
             }
-            .font(.system(size: 11, weight: .semibold))
-            .frame(width: 22, height: 22)
+            .font(.system(size: size, weight: .semibold)).foregroundStyle(tint)
+            .frame(width: size * 2, height: size * 2)
             .background(Color.secondary.opacity(over ? 0.25 : 0), in: Circle())
             .contentShape(Circle())
         }
         .buttonStyle(.plain).disabled(busy)
         .onHover { over = $0 }
         .animation(.easeOut(duration: 0.12), value: over)
+        .help(label)
         .accessibilityLabel(label)
     }
 }
@@ -179,8 +182,9 @@ struct WindowRow: View {
                         .background(Color.secondary.opacity(0.16), in: Capsule())
                 }
                 if !window.resetsIn.isEmpty {
-                    Label((strings["resetsAt"] ?? "{t}").replacingOccurrences(of: "{t}", with: window.resetsIn),
-                          systemImage: "clock.arrow.circlepath").labelStyle(.tight)
+                    Label(window.resetsIn, systemImage: "clock.arrow.circlepath").labelStyle(.tight)
+                        .help((strings["resetsAt"] ?? "{t}").replacingOccurrences(of: "{t}", with: window.resetsIn))
+                        .accessibilityLabel((strings["resetsAt"] ?? "{t}").replacingOccurrences(of: "{t}", with: window.resetsIn))
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
@@ -221,16 +225,7 @@ struct SubscriptionBlock: View {
             HStack(spacing: 8) {
                 VendorBadge(sub: sub.sub)
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 6) {
-                        Text(sub.sub).font(.dsTitle)
-                        if sub.isMain {
-                            Label("MAIN", systemImage: "star.fill").labelStyle(.tight)
-                                .font(.system(size: 8.5, weight: .bold)).kerning(0.4)
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.accentColor, in: Capsule())
-                        }
-                    }
+                    Text(sub.sub).font(.dsTitle)
                     Text(sub.account).font(.system(size: 10)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                 }
@@ -295,8 +290,7 @@ struct SubscriptionBlock: View {
                 Button { onLogin(login) } label: { Label(strings["login"] ?? "Sign in…", systemImage: "person.badge.key") }
                     .fixedSize()
             } else {
-                Button(action: onRetry) { Label(strings["retry"] ?? "Try again", systemImage: "arrow.clockwise") }
-                    .fixedSize().disabled(refreshing)
+                IconButton(symbol: "arrow.clockwise", label: strings["retry"] ?? "Try again", busy: refreshing, action: onRetry)
             }
         }
         .controlSize(.small)
@@ -310,10 +304,10 @@ struct SubscriptionBlock: View {
                 // Read for display only: one Codex account takes launches.
                 Button { onCodex(sub.key) } label: { Label(strings["useCodex"] ?? "Use this Codex", systemImage: "checkmark.circle") }
             } else if sub.selectable {
-                Button { onPick(sub.isMain ? "auto" : sub.key) } label: {
-                    Label(sub.isMain ? (strings["unsetMain"] ?? "Unset as main") : (strings["setAsMain"] ?? "Set as main"),
-                          systemImage: sub.isMain ? "star.slash" : "star")
-                }
+                // The star is both the mark and the switch.
+                IconButton(symbol: sub.isMain ? "star.fill" : "star",
+                           label: sub.isMain ? (strings["isMain"] ?? "Main — click to unset") : (strings["setAsMain"] ?? "Set as main"),
+                           tint: sub.isMain ? .accentColor : .secondary, size: 13) { onPick(sub.isMain ? "auto" : sub.key) }
             }
         }
         .controlSize(.small)
@@ -404,11 +398,10 @@ struct PanelView: View {
                     .controlSize(.mini)
                     Spacer(minLength: 8)
                     if let next = snap.nextLaunch {
-                        Label(strings["nextLaunch"] ?? "Next job", systemImage: "arrow.right.circle").labelStyle(.tight)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Text(next)
+                        Label(next, systemImage: "arrow.right.circle").labelStyle(.tight)
                             .font(.system(size: 10, weight: .semibold))
+                            .help((strings["nextLaunch"] ?? "Next job") + ": " + next)
+                            .accessibilityLabel((strings["nextLaunch"] ?? "Next job") + ": " + next)
                     }
                 }
                 .padding(.top, 10)
@@ -475,12 +468,10 @@ struct PanelView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button(action: onDashboard) {
-                Label(strings["openDashboard"] ?? "Dashboard", systemImage: "chart.bar.xaxis")
-            }
-            Button(action: onSettings) { Label(strings["settings"] ?? "Settings", systemImage: "gearshape") }
+            IconButton(symbol: "chart.bar.xaxis", label: strings["openDashboard"] ?? "Dashboard", size: 13, action: onDashboard)
+            IconButton(symbol: "gearshape", label: strings["settings"] ?? "Settings", size: 13, action: onSettings)
             Spacer()
-            Button(action: onQuit) { Label(strings["quit"] ?? "Quit", systemImage: "power") }
+            IconButton(symbol: "power", label: strings["quit"] ?? "Quit", size: 13, action: onQuit)
         }
         .controlSize(.small)
         .padding(.top, 11)

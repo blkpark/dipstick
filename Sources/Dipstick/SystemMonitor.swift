@@ -321,10 +321,10 @@ func systemLevel(_ m: Metric, _ r: SystemReading) -> String {
     return v >= 95 ? "FULL" : v >= 80 ? "TIGHT" : "GO"
 }
 
-/// Trouble fills the whole gauge or column behind its text: over a wallpaper a
-/// coloured figure alone goes unseen.
+/// Trouble, or a gauge at its limit, fills the whole gauge or column behind its
+/// text: over a wallpaper a coloured sliver or figure alone goes unseen.
 func alarmPlate(_ state: String) -> NSColor? {
-    state == "BLOCKED" ? NSColor(srgbRed: 0.85, green: 0.15, blue: 0.15, alpha: 1)
+    state == "BLOCKED" || state == "FULL" ? NSColor(srgbRed: 0.85, green: 0.15, blue: 0.15, alpha: 1)
         : state == "LOW" ? NSColor(srgbRed: 0.80, green: 0.38, blue: 0.0, alpha: 1) : nil
 }
 

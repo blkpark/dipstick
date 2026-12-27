@@ -88,7 +88,7 @@ struct SettingsView: View {
                     if case .available = updater.state {
                         Button(action: updater.install) { Label(t("updateInstall", "Install"), systemImage: "square.and.arrow.down") }
                     } else {
-                        Button { updater.check(asked: true) } label: { Label(t("updateCheck", "Check now"), systemImage: "arrow.clockwise") }
+                        IconButton(symbol: "arrow.clockwise", label: t("updateCheck", "Check now"), busy: updater.state == .checking) { updater.check(asked: true) }
                             .disabled(updater.state == .checking || updater.state == .installing)
                     }
                 }
