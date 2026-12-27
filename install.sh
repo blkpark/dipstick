@@ -27,7 +27,7 @@ main() {
   [ -n "$name" ] || die "설치 파일을 찾지 못했습니다." "The release has no file to install."
   sum=$(field "assets.$i.digest" | sed 's/^sha256://')
 
-  say "Dipstick $version 받는 중…" "Downloading Dipstick $version…"
+  say "Dipstick ${version} 받는 중…" "Downloading Dipstick ${version}…"
   curl -fL --progress-bar "https://github.com/blkpark/dipstick/releases/download/v$version/$name" -o "$tmp/$name" || die "내려받지 못했습니다." "The download failed."
   [ "$(shasum -a 256 "$tmp/$name" | cut -d' ' -f1)" = "$sum" ] || die "받은 파일이 GitHub에 올린 것과 다릅니다. 설치하지 않았습니다." "The download does not match its checksum. Nothing was installed."
   ditto -x -k "$tmp/$name" "$tmp/new"
@@ -42,7 +42,7 @@ main() {
   if ! ditto "$tmp/new/Dipstick.app" "$apps/Dipstick.app"; then
     rm -rf "$apps/Dipstick.app"
     if [ -e "$tmp/old.app" ]; then mv "$tmp/old.app" "$apps/Dipstick.app"; fi
-    die "$apps 에 복사하지 못했습니다." "Could not copy to $apps."
+    die "${apps} 에 복사하지 못했습니다." "Could not copy to $apps."
   fi
   for tool in dipstick dipstick-mcp; do
     # A link leads to someone's checkout: leave it.
