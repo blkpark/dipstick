@@ -15,12 +15,12 @@ cask "dipstick" do
   binary "CLI/dipstick"
   binary "CLI/dipstick-mcp"
 
-  uninstall quit:   "dev.blkpark.dipstick",
-            delete: "~/Library/LaunchAgents/dev.blkpark.dipstick.plist"
+  uninstall quit: "dev.blkpark.dipstick"
 
   zap trash: [
     "~/.config/dipstick",
     "~/.local/share/dipstick",
+    "~/Library/LaunchAgents/dev.blkpark.dipstick.plist",
     "~/Library/Preferences/dev.blkpark.dipstick.plist",
   ]
 
