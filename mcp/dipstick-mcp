@@ -110,7 +110,8 @@ VENDOR_PREFIX = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 def snapshot():
     exe = os.environ.get("DIPSTICK_BIN") or os.path.expanduser("~/.local/bin/dipstick")
     if not os.path.exists(exe):
-        for cand in ("/opt/homebrew/bin/dipstick", "/usr/local/bin/dipstick"):
+        for cand in ("/opt/homebrew/bin/dipstick", "/usr/local/bin/dipstick",
+                     "/Applications/Dipstick.app/Contents/Resources/dipstick"):
             if os.path.exists(cand):
                 exe = cand
                 break

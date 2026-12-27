@@ -112,15 +112,33 @@ for any other wrapper: point `claude_homes` at wherever it keeps its accounts.
 
 ## Install
 
-With Homebrew (Apple silicon, macOS 13 or later), the app and the CLI in one go:
+Needs an Apple silicon Mac with macOS 13 or later.
+
+**Easiest: one line.** Open Terminal, paste this, press Return:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/blkpark/dipstick/main/install.sh | sh
+```
+
+It installs the app and the `dipstick` command and opens the app. No administrator password,
+and the download is checked against the SHA-256 GitHub publishes. Like any `curl | sh`, it
+asks you to trust this repository: an app fetched this way is not checked by Apple.
+[Read the script](install.sh) first if you like. The app updates itself from then on.
+
+**Without Terminal.** Get the DMG from [the latest release](https://github.com/blkpark/dipstick/releases/latest), open
+it and drag Dipstick into Applications. The app is not registered with Apple, so macOS stops
+it the first time:
+
+<img src="assets/first-open-en.png" width="640" alt="1. Press Done. 2. System Settings, Privacy and Security, Open Anyway. 3. Open Anyway again and your password.">
+
+**With Homebrew.** The first launch needs the same three steps.
 
 ```sh
 brew tap blkpark/dipstick https://github.com/blkpark/dipstick
 brew install --cask blkpark/dipstick/dipstick
 ```
 
-The app has no Apple developer signature, so macOS stops the first launch: allow it under
-System Settings > Privacy & Security > Open Anyway. From source instead:
+**From source:**
 
 ```sh
 git clone https://github.com/blkpark/dipstick.git && cd dipstick

@@ -296,6 +296,8 @@ struct SubscriptionBlock: View {
 struct PanelView: View {
     let snapshot: Snapshot?
     let cliMissing: Bool
+    let toolsMissing: Bool
+    let onTools: () -> Void
     let refreshing: Bool
     let lastSync: Date?
     let lastSyncFailed: Bool
@@ -334,12 +336,23 @@ struct PanelView: View {
                 syncLine
                 IconButton(symbol: "arrow.clockwise", label: strings["refresh"] ?? "Refresh", busy: refreshing, action: onRefresh)
             }
-            if lastSyncFailed {
+            if lastSyncFailed && !toolsMissing {
                 Label(strings["syncFailed"] ?? "check failed — showing last values", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 10)).foregroundStyle(.orange).padding(.top, 4)
             }
 
-            if cliMissing {
+            if toolsMissing {
+                // No reading has come in, so there are no strings from the CLI yet.
+                let ko = Locale.preferredLanguages.contains { $0.hasPrefix("ko") }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(ko ? "한 가지만 더 설치하면 됩니다" : "One more thing to install").font(.system(size: 13, weight: .semibold))
+                    Text(ko ? "사용량을 읽으려면 Apple의 명령어 도구가 필요합니다. 아래 버튼을 누르고 Apple 창에서 설치를 누르세요. 끝나면 값이 저절로 나옵니다."
+                            : "Reading your quotas needs Apple's command line tools. Press the button, then Install in Apple's window. The figures appear by themselves when it is done.")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(ko ? "Apple 명령어 도구 설치" : "Install Apple's tools", action: onTools)
+                }
+                .padding(.vertical, 16)
+            } else if cliMissing {
                 Text(strings["notFound"] ?? "dipstick CLI not found in ~/.local/bin")
                     .font(.dsLabel).foregroundStyle(.secondary).padding(.vertical, 20)
             } else if snapshot == nil {

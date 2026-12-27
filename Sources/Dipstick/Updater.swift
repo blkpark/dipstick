@@ -166,7 +166,7 @@ final class Updater: ObservableObject {
     /// Homebrew to its copy. Any other link leads to someone's checkout, which is
     /// theirs to update.
     private static func installedTools() -> [(String, URL)] {
-        guard let cli = CLI.path else { return [] }
+        guard let cli = CLI.installed else { return [] }
         let dir = URL(fileURLWithPath: cli).deletingLastPathComponent()
         return ["dipstick", "dipstick-mcp"].compactMap { name in
             var url = dir.appendingPathComponent(name)

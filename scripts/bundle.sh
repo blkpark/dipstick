@@ -13,6 +13,7 @@ binary="$root/.build/release/Dipstick"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/Dipstick"
+install -m 755 "$root/tools/dipstick" "$app/Contents/Resources/dipstick"
 
 # The icon is generated, not committed as a binary blob: assets/icon.svg is the
 # source and make-icon.sh bakes it. Built on demand so a fresh clone still ends
@@ -31,8 +32,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>Dipstick</string>
   <key>CFBundleIconFile</key><string>Dipstick</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.17.0</string>
-  <key>CFBundleVersion</key><string>41</string>
+  <key>CFBundleShortVersionString</key><string>0.17.1</string>
+  <key>CFBundleVersion</key><string>42</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <!-- menu bar only: no Dock icon, no app switcher entry -->
   <key>LSUIElement</key><true/>

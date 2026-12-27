@@ -319,23 +319,45 @@ func bindingWindow(_ sub: Subscription) -> Window? {
 // MARK: - Running the CLI
 
 enum CLI {
-    /// Resolved once: a GUI app does not inherit the shell PATH, so the usual
-    /// install locations are probed directly.
+    /// The app reads through the copy it carries, so dragging it into Applications
+    /// is a whole installation and the two are never of different versions.
     static let path: String? = {
-        let candidates = [
-            "\(NSHomeDirectory())/.local/bin/dipstick",
-            "/opt/homebrew/bin/dipstick",
-            "/usr/local/bin/dipstick",
-        ]
-        return candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+        let own = Bundle.main.resourceURL?.appendingPathComponent("dipstick").path
+        return [own, installed].compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
     }()
+
+    /// The command people and agents call. A GUI app does not inherit the shell
+    /// PATH, so the usual places are probed directly.
+    static let installed: String? = [
+        "\(NSHomeDirectory())/.local/bin/dipstick",
+        "/opt/homebrew/bin/dipstick",
+        "/usr/local/bin/dipstick",
+    ].first { FileManager.default.isExecutableFile(atPath: $0) }
+
+    /// On a Mac without Apple's command line tools /usr/bin/python3 is a stub that
+    /// opens an installer window every time it is run, so ask before running it.
+    static var python: String? {
+        if let known { return known }
+        let ask = Process()
+        ask.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        ask.arguments = ["-p"]
+        ask.standardOutput = FileHandle.nullDevice
+        ask.standardError = FileHandle.nullDevice
+        if (try? ask.run()) != nil {
+            ask.waitUntilExit()
+            if ask.terminationStatus == 0 { known = "/usr/bin/python3" }
+        }
+        known = known ?? ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        return known
+    }
+    private static var known: String?
 
     @discardableResult
     static func run(_ args: [String]) -> Data? {
-        guard let path else { return nil }
+        guard let path, let python else { return nil }
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: path)
-        task.arguments = args
+        task.executableURL = URL(fileURLWithPath: python)
+        task.arguments = [path] + args
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
@@ -740,10 +762,22 @@ extension AppDelegate {
 // MARK: - Popover
 
 extension AppDelegate {
+    /// Apple's own installer; the first reading follows by itself once it is done.
+    private func installTools() {
+        _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/xcode-select"), arguments: ["--install"])
+        Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] timer in
+            guard CLI.python != nil else { return }
+            timer.invalidate()
+            self?.refresh()
+        }
+    }
+
     private func panelView() -> PanelView {
         PanelView(
             snapshot: snapshot,
             cliMissing: CLI.path == nil,
+            toolsMissing: lastSyncFailed && CLI.python == nil,
+            onTools: { [weak self] in self?.installTools() },
             refreshing: refreshing,
             lastSync: lastSync,
             lastSyncFailed: lastSyncFailed,

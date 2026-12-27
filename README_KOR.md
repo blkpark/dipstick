@@ -96,15 +96,31 @@ Orca 가 이 도구가 옆에서 만들어진 경우다. Orca 는 Codex 로그�
 
 ## 설치
 
-Homebrew로 앱과 CLI를 한 번에 설치한다(Apple Silicon, macOS 13 이상).
+Apple Silicon(M1 이후) Mac, macOS 13 이상에서 된다.
+
+**가장 쉬운 방법: 한 줄.** 터미널을 열고 아래 줄을 붙여 넣은 뒤 Return을 누른다.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/blkpark/dipstick/main/install.sh | sh
+```
+
+앱과 `dipstick` 명령을 설치하고 앱을 연다. 관리자 암호는 필요 없고, 받은 파일이 GitHub가 공개한
+SHA-256과 다르면 설치하지 않는다. 이렇게 받은 앱은 Apple이 검사하지 않으므로 이 저장소를 믿을 때만
+쓰면 된다. [스크립트 내용](install.sh)을 먼저 읽어 봐도 된다. 이후 업데이트는 앱이 알아서 한다.
+
+**터미널 없이.** [최신 릴리즈](https://github.com/blkpark/dipstick/releases/latest)에서 DMG를 받아 열고 Dipstick을
+Applications로 끌어다 놓는다. Apple에 등록하지 않은 앱이라 처음 한 번은 macOS가 막는다.
+
+<img src="assets/first-open-ko.png" width="640" alt="1. 완료를 누른다. 2. 시스템 설정, 개인정보 보호 및 보안, 그래도 열기. 3. 한 번 더 그래도 열기를 누르고 암호를 넣는다.">
+
+**Homebrew로.** 처음 열 때는 위와 같은 세 단계가 필요하다.
 
 ```sh
 brew tap blkpark/dipstick https://github.com/blkpark/dipstick
 brew install --cask blkpark/dipstick/dipstick
 ```
 
-Apple 개발자 서명이 없어서 처음 열 때 macOS가 막는다. 시스템 설정 > 개인정보 보호 및 보안에서
-**그래도 열기**를 누르면 된다. 소스로 설치하려면:
+**소스로:**
 
 ```sh
 git clone https://github.com/blkpark/dipstick.git && cd dipstick

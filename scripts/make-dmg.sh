@@ -1,7 +1,6 @@
 #!/bin/sh
-# Build a distributable DMG: Dipstick.app + an /Applications shortcut, plus the
-# CLI and its installer, since the app is a readout over the CLI and useless
-# without it. hdiutil only -- no packaging dependencies.
+# Build a distributable DMG: Dipstick.app + an /Applications shortcut, a picture of
+# how to get past macOS on the first launch, and the CLI for terminals and agents. hdiutil only -- no packaging dependencies.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 stage=$(mktemp -d)
@@ -17,14 +16,13 @@ mkdir "$stage/CLI"
 cp "$root/tools/dipstick" "$stage/CLI/dipstick"
 cp "$root/scripts/install-login.sh" "$stage/CLI/"
 cp "$root/mcp/dipstick-mcp" "$stage/CLI/dipstick-mcp"
-cp "$root/README.md" "$root/README_KOR.md" "$stage/"
+cp "$root/assets/first-open-en.png" "$stage/How to open.png"
+cp "$root/assets/first-open-ko.png" "$stage/처음 여는 방법.png"
 cat > "$stage/CLI/INSTALL.txt" <<'TXT'
-1. Drag Dipstick.app into Applications.
-2. Install the CLI the app reads from:
-     install -m 755 CLI/dipstick ~/.local/bin/dipstick
-3. Optional, start at login:
-     sh CLI/install-login.sh
-The app is ad-hoc signed: on first open, right-click the app > Open.
+The app carries its own copy of the CLI; dragging it into Applications is enough.
+For the dipstick command in a terminal, or for agents over MCP:
+  mkdir -p ~/.local/bin
+  install -m 755 dipstick dipstick-mcp ~/.local/bin/
 TXT
 
 out="$root/build/Dipstick-$version.dmg"
