@@ -112,6 +112,16 @@ for any other wrapper: point `claude_homes` at wherever it keeps its accounts.
 
 ## Install
 
+With Homebrew (Apple silicon, macOS 13 or later), the app and the CLI in one go:
+
+```sh
+brew tap blkpark/dipstick https://github.com/blkpark/dipstick
+brew install --cask blkpark/dipstick/dipstick
+```
+
+The app has no Apple developer signature, so macOS stops the first launch: allow it under
+System Settings > Privacy & Security > Open Anyway. From source instead:
+
 ```sh
 git clone https://github.com/blkpark/dipstick.git && cd dipstick
 install -m 755 tools/dipstick ~/.local/bin/dipstick     # CLI
@@ -182,8 +192,8 @@ gauge or column turning orange or red means there is something to act on: a disk
 90%, memory pressure, a low battery, a quota running short. A busy CPU or GPU only
 reddens its level. Click a gauge for its
 panel: history (5 minutes, 1 hour, 24 hours), details and the busiest processes;
-tabs switch between gauges. The **This Mac** row in the quota panel turns each one
-on or off; CPU, RAM, SSD and NET start on.
+tabs switch between gauges. In [Settings](#settings), choose which gauges show and in
+what order; CPU, RAM, SSD and NET start on.
 
 | | Panel shows |
 |---|---|
@@ -388,15 +398,42 @@ graded against this surplus, not against fixed percentages.
 Either way it only answers "which one, right now". It still launches nothing.
 
 ```sh
-dipstick --bar-window binds|5h|7d   # which window the menu bar leads with
+dipstick --bar-window binds|5h|7d|both   # what the menu bar shows (binds = Auto)
 ```
 
-The menu bar shows one figure per subscription, and by default that is whichever
-window actually constrains work — which can mean reading a 5-hour figure next to
-a 7-day one. Pinning `5h` or `7d` keeps the columns on one horizon so they
-compare directly; a subscription that has no window of that length (Codex meters
-a 7-day window only) falls back to its constraining window rather than vanishing
-from the bar. The panel has the same control.
+Each subscription shows its logo, its plan (MAX, PRO, PROLITE) and what is left,
+labelled `5h` or `1w`. Antigravity meters its Gemini and its Claude·GPT models apart,
+so each family gets its own figure. By default (**Auto**) that is the window that runs
+out first. `5h` or `7d` keeps the columns on one horizon so they compare directly; a
+subscription without a window of that length (Codex meters 7 days only) shows the one
+it has. `both` shows every window.
+
+Whichever you pick, once a window runs short the bar shows all windows of that quota,
+fills the short one orange or red, and adds the credits left (`+8.7k`), if any.
+
+The order is Claude, Codex, Antigravity, with the main subscription always first. Drag
+the cards in the panel for an order of your own; the menu bar has its own order, in Settings.
+
+### Dashboard
+
+**Dashboard** opens the full page in a window of its own: every limit with its pace and reset
+time, and the tokens this machine spent. It follows each reading while it is open.
+
+### Updates
+
+Once a day the app asks GitHub whether there is a newer release and says so in the panel;
+**Install** puts it in place and reopens. *Install them automatically* in Settings does it
+unasked, when no window of the app is open. The CLI (and the MCP server, if installed as a
+file rather than a link) is updated together with the app. The download must match the
+SHA-256 GitHub publishes for it; the app is ad-hoc signed, so there is no developer
+signature behind that. The daily check can be turned off.
+
+### Settings
+
+**Settings** at the foot of the panel holds the language (same as this Mac, Korean or
+English), start at login, alerts, and what the menu bar shows: which limit, and which
+quotas and gauges. Click one to show or hide it, drag it to move it. `dipstick --lang
+auto|ko|en` and `--bar-window` do the same from a terminal.
 
 **Codex is one account per person.** dipstick shows that one account and
 launches only on it; pace never moves work elsewhere, so an account that runs

@@ -23,7 +23,7 @@ Usage
   dipstick --set-main KEY     one of the keys printed by --json, or "auto"
   dipstick --set-codex KEY    the one Codex account launches may use
   dipstick --main-cmd         print the launch prefix for the current main
-  dipstick --lang ko|en       display language (the web UI has a switch too)
+  dipstick --lang auto|ko|en  display language; auto follows this Mac
 
 Config (all optional) -- ~/.config/dipstick/config.json
   {"reserve": {"Claude": 20},          # keep this % for the subscription's own use
@@ -39,6 +39,7 @@ import html as htmllib
 import json
 import math
 import os
+import plistlib
 import re
 import shlex
 import sqlite3
@@ -237,6 +238,22 @@ def tier(remaining_pct):
         if remaining_pct >= floor:
             return tag, colour
     return "BLOCKED", "#b3382f"
+
+
+def shown_name(name):
+    """A window's name on the panel. The stored one keys the history: leave it."""
+    return re.sub(r"(시간|일|주) 창$", r"\1 한도", name).replace(" window", "")
+
+
+def pace_text(w):
+    """The verdict in everyday words, for the panel."""
+    if w.get("surplus") is None or w["verdict"][0] in ("STALE", "UNKNOWN") or is_imminent(w.get("resets")):
+        return None
+    n = round(w["surplus"])
+    if abs(n) < 3:
+        return L("고르게 쓰는 중", "On an even pace")
+    return (L(f"고르게 쓸 때보다 {n}%p 더 남음", f"{n} points more left than an even pace") if n > 0
+            else L(f"고르게 쓸 때보다 {-n}%p 더 씀", f"{-n} points past an even pace"))
 
 
 def verdict(remaining_pct, hours_left, stale_hours=0.0, live=0, imminent=False, surplus=None):
@@ -786,6 +803,7 @@ def credit_text(cv):
 
 def record_samples(db, rows):
     record_credits(db, rows)
+    rename_samples(db)
     db.executemany(
         "INSERT INTO samples(taken_at,sub,window,remaining,resets_at) VALUES(?,?,?,?,?)",
         [(now.isoformat(timespec="seconds"), r["sub"], sample_key(r.get("pool"), w), w["remaining"],
@@ -799,7 +817,22 @@ def record_samples(db, rows):
 def sample_key(pool, w):
     """Two pools of one subscription both have a "7-day window"; filed under one
     name, their readings alternate and look like a steady heavy burn."""
-    return f"{pool} · {w['name']}" if pool else w["name"]
+    return stored_name(f"{pool} · {w['name']}" if pool else w["name"])
+
+
+def stored_name(name):
+    """One name per window whatever the display language, or switching it would
+    cut the history in two. Korean, because that is what is on disk."""
+    unit = {"hour": "시간", "day": "일", "week": "주"}
+    name = re.sub(r"(\d+)-(hour|day|week) window", lambda m: f"{m[1]}{unit[m[2]]} 창", name)
+    return name.replace("Gemini models", "Gemini 계열").replace("Claude and GPT models", "Claude·GPT 계열")
+
+
+def rename_samples(db):
+    """History written in English before names were fixed."""
+    for (old,) in db.execute("SELECT DISTINCT window FROM samples").fetchall():
+        if stored_name(old) != old:
+            db.execute("UPDATE samples SET window=? WHERE window=?", (stored_name(old), old))
 
 
 MIN_SPAN_H = 1.0    # below this the divisor is noise and the rate is meaningless
@@ -1564,7 +1597,7 @@ def claude_install_rows(db, config_dir, services, quiet=False):
                 stale_h = (age or 0.0) / 3600
                 note = f"{why if login['needed'] else reason} — 마지막 성공값 사용 ({age / 60:.0f}분 전)"
     elif age and age > 5:
-        note = L(f"캐시 {age:.0f}초 전 (엔드포인트 폴링 한도 회피)", f"cached {age:.0f}s ago (endpoint rate-limits polling)")
+        note = L(f"{age // 60:.0f}분 전 값", f"{age // 60:.0f} min old") if age >= 60 else L("방금 확인", "just checked")
 
     wins = []
     for key, mins in (("five_hour", 300), ("seven_day", 10080)):
@@ -2006,7 +2039,7 @@ def group_by_subscription(rows, main=""):
     return sorted(out, key=key)
 
 
-BAR_WINDOWS = ("binds", "5h", "7d")   # what the menu bar leads with
+BAR_WINDOWS = ("binds", "5h", "7d", "both")   # what the menu bar leads with
 
 MAIN_BONUS = 10.0    # %p of stickiness: the main keeps the launch unless clearly worse
 
@@ -2284,9 +2317,9 @@ CSS = """
 :root{--bg:#f4f5f7;--surface:#fff;--fg:#16181d;--dim:#5c6270;--line:#dfe2e8;
  --ok:#15803d;--tight:#a16207;--low:#c2410c;--blocked:#b91c1c;--stale:#6d28d9;
  --track:#e6e8ee;--accent:#1d4ed8;--gap:8px;--pad:12px}
-@media (prefers-color-scheme:dark){:root{--bg:#0f172a;--surface:#171e2e;--fg:#f1f4f9;
- --dim:#97a0b3;--line:#2c3547;--ok:#4ade80;--tight:#fbbf24;--low:#fb923c;
- --blocked:#f87171;--stale:#c4b5fd;--track:#232c3d;--accent:#93b4fd}}
+@media (prefers-color-scheme:dark){:root{--bg:#1e1e1e;--surface:#292929;--fg:#f2f2f2;
+ --dim:#a3a3a3;--line:#3a3a3a;--ok:#30d158;--tight:#ffd60a;--low:#ff9f0a;
+ --blocked:#ff6961;--stale:#c4b5fd;--track:#383838;--accent:#4c9dff}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font-variant-numeric:tabular-nums;
  font:14px/1.45 ui-sans-serif,-apple-system,"Segoe UI","Helvetica Neue",sans-serif}
@@ -2404,11 +2437,21 @@ footer{font-size:11px;color:var(--dim);line-height:1.7;margin-top:var(--gap);
 """
 
 
+def system_lang():
+    """Korean for anyone who lists it among their languages, else English."""
+    try:
+        with open(os.path.expanduser("~/Library/Preferences/.GlobalPreferences.plist"), "rb") as f:
+            langs = plistlib.load(f).get("AppleLanguages") or []
+    except Exception:
+        langs = [os.environ.get("LC_ALL") or os.environ.get("LANG") or ""]
+    return "ko" if any(str(x).startswith("ko") for x in langs) else "en"
+
+
 def apply_lang(db, override=None):
     global LANG
-    LANG = override or get_setting(db, "lang", "ko") or "ko"
+    LANG = override or get_setting(db, "lang")
     if LANG not in ("ko", "en"):
-        LANG = "ko"
+        LANG = system_lang()
 
 
 MIN_CALIB_PCT = 15.0   # below this the ratio divides by noise, so no estimate
@@ -2554,9 +2597,9 @@ def token_view(db, sub, windows):
         used_pct = 100.0 - w["remaining"]
         est = per_pct = lo = hi = None
         complete = bool(get_setting(db, "tokens_complete", ""))
-        blend = (model_weights(db, sub, w["name"], w["minutes"], blended=True)
+        blend = (model_weights(db, sub, sample_key(None, w), w["minutes"], blended=True)
                  if complete else None)
-        spread = (calibration_spread(db, sub, w["name"], w["minutes"])
+        spread = (calibration_spread(db, sub, sample_key(None, w), w["minutes"])
                   if complete and blend else None)
         if complete and blend and used_pct >= MIN_CALIB_PCT and total > 0:
             per_pct = total / used_pct
@@ -2564,7 +2607,7 @@ def token_view(db, sub, windows):
                 est = per_pct * w["remaining"]
                 lo, hi = est * max(0.05, 1 - spread), est * (1 + spread)
         billable = spent["input"] + spent["output"] + spent["cache_write"]
-        fit = model_weights(db, sub, w["name"], w["minutes"]) if complete else None
+        fit = model_weights(db, sub, sample_key(None, w), w["minutes"]) if complete else None
         per_model = []
         if fit:
             for name, weight in sorted(fit["weights"], key=lambda t: t[1]):
@@ -2636,10 +2679,10 @@ def render_html(db, rows, consumers, path=None, interactive=False):
     worst = next((s for s in STATE_ORDER if s in states), "UNKNOWN")
     worst_text = {
         "GO": L("모든 구독 여유", "every subscription has headroom"),
-        "TIGHT": L("일부 구독 빠듯 — 긴 작업 주의", "some are tight — mind long jobs"),
-        "LOW": L("잔량 부족 구독 있음", "a subscription is running low"),
-        "BLOCKED": L("소진된 구독 있음", "a subscription is exhausted"),
-        "STALE": L("관측이 오래된 구독 있음", "a reading is stale"),
+        "TIGHT": L("빠듯한 구독 있음 — 긴 작업 주의", "some are tight — mind long jobs"),
+        "LOW": L("한도가 부족한 구독 있음", "a subscription is running low"),
+        "BLOCKED": L("다 쓴 구독 있음", "a subscription is exhausted"),
+        "STALE": L("오래된 값이 있는 구독 있음", "a reading is stale"),
         "UNKNOWN": L("못 읽은 구독 있음 — 카드 확인", "a subscription could not be read"),
     }[worst]
     selectable = {sub for sub, _, _ in groups if not sub.startswith(("Antigravity", "OpenCode"))}
@@ -2655,7 +2698,7 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                         + (' aria-current="true"' if LANG == code else "")
                         + f'>{name}</a>'
                         for code, name in (("ko", "한국어"), ("en", "EN")))
-              + '</div>')
+              + '</div>') if interactive else ""      # a file has nobody to answer /?lang=
     warnbar = (f'<span class="warnbar status" data-s="LOW">{icon("TIGHT")}<span>'
                + esc(L(f"{over} — 예비 아래를 태우는 중. 이 구독을 직접 쓰는 작업이 먼저 끊길 수 있다",
                        f"{over} — burning below its reserve; "
@@ -2667,22 +2710,22 @@ def render_html(db, rows, consumers, path=None, interactive=False):
     modesw = ""
     if interactive:
         other = "pinned" if mode == "weighted" else "weighted"
-        label = (L("무조건 메인", "Pinned") if mode == "weighted"
-                 else L("가중으로", "Weighted"))
+        label = (L("메인만 쓰기", "Main only") if mode == "weighted"
+                 else L("여유 있는 쪽 쓰기", "Most headroom"))
         modesw = (f'<form class="modesw" method="post" action="/mode">'
                   f'<input type="hidden" name="mode" value="{other}">'
-                  f'<button type="submit" title="{esc(L("발사 구독 선택 방식 전환", "toggle launch selection"))}">'
+                  f'<button type="submit" title="{esc(L("다음 작업에 쓸 구독을 고르는 방식", "how the next job picks its subscription"))}">'
                   f'{label}</button></form>')
-    p = [f'<header><h1>lane dispatch gauge</h1>'
+    p = [f'<header><h1>Dipstick</h1>'
          f'<span class="stamp">{now:%Y-%m-%d %H:%M} · '
          + L("메인 ", "main ")
          + f'{esc(main or L("미지정", "unset"))}'
-         + (" · " + (L("무조건 메인", "pinned") if mode == "pinned" else L("가중", "weighted")))
-         + (f' · {L("다음 발사", "next")}: <b>{esc(pick)}</b>' if pick else "")
+         + (" · " + (L("메인만 쓰기", "main only") if mode == "pinned" else L("여유 있는 쪽 쓰기", "most headroom")))
+         + (f' · {L("다음 작업", "next job")}: <b>{esc(pick)}</b>' if pick else "")
          + '</span>'
          + modesw + langsw + warnbar
          + f'<span class="headline status" data-s="{worst}">{icon(worst)}'
-           f'<span><span class="tag">{worst}</span> {esc(worst_text)}</span></span></header>'
+           f'<span>{esc(worst_text)}</span></span></header>'
            f'<div class="wrap"><div class="grid">']
 
     for sub, account, group in groups:
@@ -2709,25 +2752,25 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                 if w["resets"]:
                     when, left = fmt_reset(w["resets"])
                     reset_row = (f'<div class="resetrow{" soon" if soon else ""}">'
-                                 f'<span class="rlabel">{L("회복", "resets")}</span>'
+                                 f'<span class="rlabel">{L("리셋", "resets")}</span>'
                                  f'<span class="rwhen">{esc(when)}</span>'
                                  f'<span class="rleft">{esc(left)}</span></div>')
                 else:
                     reset_row = ""
-                pace = (f'<div class="pace">{L("소모", "burn")} {rate:.1f}%p/h</div>' if rate else "")
+                pace = (f'<div class="pace">{L(f"1시간에 {rate:.1f}%p씩 쓰는 중", f"using {rate:.1f} points an hour")}</div>' if rate else "")
                 out = runs_out_text(runs_out(db, sub, r.get("pool"), w))
                 if out:
                     pace += f'<div class="pace">{esc(out)}</div>'
                 p.append(
                     f'<div class="win" data-s="{state}">'
-                    f'<div class="win-head"><span class="win-name">{esc(w["name"])}'
+                    f'<div class="win-head"><span class="win-name">{esc(shown_name(w["name"]))}'
                     + (f'<span class="soonchip">{L("회복 임박", "recovering")}</span>' if soon
-                       else f'<span class="bindchip">{L("먼저 소진", "binds")}</span>'
+                       else f'<span class="bindchip">{L("먼저 끝남", "ends first")}</span>'
                        if w is bind and state != "GO" else '') +
                     f'</span><span class="pct">{w["remaining"]:.0f}%</span></div>'
                     f'<div class="bar"><i style="width:{max(0, min(100, w["remaining"])):.0f}%"></i></div>'
-                    f'<div class="status">{icon(state)}<span><span class="tag">{state}</span> '
-                    f'{esc(why)}</span></div>{reset_row}{pace}</div>')
+                    f'<div class="status">{icon(state)}<span>'
+                    f'{esc(pace_text(w) or why)}</span></div>{reset_row}{pace}</div>')
             if r.get("note"):
                 p.append(f'<div class="note">{esc(r["note"])}</div>')
         credits = credit_view(db, sub, next((r["credit"] for r in group if r.get("credit")), None))
@@ -2739,7 +2782,7 @@ def render_html(db, rows, consumers, path=None, interactive=False):
             for t in tv:
                 w = t["window"]
                 p.append(f'<div class="tokwin" data-s="{w["verdict"][0]}">'
-                         f'<div class="tokhead"><span>{esc(w["name"])}</span>')
+                         f'<div class="tokhead"><span>{esc(shown_name(w["name"]))}</span>')
                 if t["per_model"]:
                     p.append(f'<span class="est q">{L("모델별 아래", "by model below")}</span>')
                 elif t["estimate"] is not None:
@@ -2750,22 +2793,22 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                              f'{L("기록 읽는 중", "still reading the logs")}</span>')
                 elif t["used_pct"] < MIN_CALIB_PCT:
                     p.append(f'<span class="est q">'
-                             f'{L("창 초반 — 환산 보류", "too early in the window")}</span>')
+                             f'{L("남은 토큰: 아직 계산하기 이름", "tokens left: too early to tell")}</span>')
                 else:
                     p.append(f'<span class="est q">'
-                             f'{L("환산 불가", "not convertible")}</span>')
+                             f'{L("남은 토큰: 계산 불가", "tokens left: cannot be told")}</span>')
                 p.append('</div>')
                 if t["total"]:
                     p.append(spark(t["hours"], w["minutes"]))
                     p.append(f'<div class="mix">'
                              f'<span>{L("사용", "spent")} <b>{human_tokens(t["total"])}</b></span>'
                              f'<span>{L("출력", "output")} <b>{human_tokens(t["spent"]["output"])}</b></span>'
-                             f'<span>{L("신규 입력", "fresh input")} <b>{human_tokens(t["billable"] - t["spent"]["output"])}</b></span>'
-                             f'<span>{L("캐시 적중", "cache hits")} <b>{t["cache_pct"]:.0f}%</b></span>'
+                             f'<span>{L("새 입력", "fresh input")} <b>{human_tokens(t["billable"] - t["spent"]["output"])}</b></span>'
+                             f'<span>{L("캐시 재사용", "cache hits")} <b>{t["cache_pct"]:.0f}%</b></span>'
                              f'</div>')
                 else:
                     p.append(f'<div class="tokempty">'
-                             f'{L("이 창에서 이 컴퓨터가 기록한 사용 없음", "nothing logged on this machine in this window")}'
+                             f'{L("이 기간에 이 컴퓨터에서 쓴 기록 없음", "nothing logged on this machine in this window")}'
                              f'</div>')
                 if t["per_model"]:
                     p.append('<div class="bymodel">')
@@ -2843,17 +2886,16 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                  'Claude: <code>/api/oauth/usage</code> · agy: 로컬 language server RPC. ',
                  'Sources — Codex: session rollout <code>rate_limits</code> · '
                  'Claude: <code>/api/oauth/usage</code> · agy: local language server RPC. ')
-             + (L("새로고침하면 갱신", "refresh to update") if interactive
-                else L("갱신은 스크립트 재실행", "re-run the script to update"))
-             + L('.<br>계측 전용 — 어떤 소스도 모델에 프롬프트를 보내지 않으므로 quota 를 '
-                 '소모하지 않는다. 메인은 사람이 정하는 설정이며 이 도구는 아무것도 실행하지 않는다.',
+             + (L("새로고침하면 새 값", "refresh to update") if interactive
+                else L("앱에서는 5분마다 새 값", "updated every five minutes in the app"))
+             + L('.<br>읽기만 한다. 모델에 아무것도 보내지 않으므로 한도를 쓰지 않는다.',
                  '.<br>Metering only — no source sends a prompt to a model, so none of this '
                  'spends quota. The main is your setting; this tool runs nothing itself.')
              + '</footer></div>')
 
     doc = (f'<!doctype html><html lang="{LANG}"><head><meta charset="utf-8">'
            '<meta name="viewport" content="width=device-width,initial-scale=1">'
-           f'<title>lane dispatch gauge</title><style>' + CSS + '</style></head>'
+           f'<title>Dipstick</title><style>' + CSS + '</style></head>'
            '<body>' + "".join(p) + '</body></html>')
     if path:
         with open(path, "w", encoding="utf-8") as f:
@@ -2942,8 +2984,8 @@ def main(argv):
         if "--lang" in args:
             i = args.index("--lang")
             want = args[i + 1] if len(args) > i + 1 else ""
-            if want not in ("ko", "en"):
-                print("사용: --lang ko|en", file=sys.stderr)
+            if want not in ("auto", "ko", "en"):
+                print("usage: --lang auto|ko|en", file=sys.stderr)
                 return 2
             set_setting(db, "lang", want)
             print(f"lang = {want}")
@@ -3022,7 +3064,7 @@ def main(argv):
                 if not wins:
                     continue
                 win = None
-                if bar != "binds":
+                if bar in ("5h", "7d"):
                     target = 300 if bar == "5h" else 10080
                     scoped = [w for w in wins if w.get("minutes") == target]
                     win = next((w for w in scoped if not w.get("pool")),
@@ -3085,7 +3127,8 @@ def main(argv):
                      "reserve": (lambda rs: {"state": rs[0], "text": rs[1]} if rs else None)(
                          reserve_state(sub, [w for r in g for w in r["windows"]], sub == main)),
                      "windows": [
-                         {"name": w["name"], "pool": r.get("pool"),
+                         {"name": shown_name(w["name"]), "pool": r.get("pool"),
+                          "pace": pace_text(w),
                           "remaining": round(w["remaining"], 1),
                           "surplus": round(w["surplus"], 1) if w.get("surplus") is not None else None,
                           "state": w["verdict"][0], "why": w["verdict"][1],
@@ -3105,32 +3148,55 @@ def main(argv):
                 # the menu bar app renders these verbatim so one language holds
                 # across the CLI, the web UI and the menu
                 "lang": LANG,
+                "langSetting": get_setting(db, "lang") or "auto",
                 "strings": {
                     "setAsMain": L("메인으로 지정", "Set as main"),
                     "useCodex": L("이 Codex 사용", "Use this Codex"),
                     "unsetMain": L("메인 해제", "Unset as main"),
-                    "openDashboard": L("대시보드 열기…", "Open dashboard…"),
-                    "refresh": L("지금 새로고침", "Refresh now"),
-                    "quit": L("Dipstick 종료", "Quit Dipstick"),
-                    "binds": L("먼저 소진", "binds"),
+                    "openDashboard": L("자세히 보기", "Dashboard"),
+                    "refresh": L("새로고침", "Refresh"),
+                    "quit": L("종료", "Quit"),
+                    "binds": L("먼저 끝남", "ends first"),
                     "recovering": L("회복 임박", "recovering"),
                     "running": L("codex {n}개 실행 중", "{n} codex processes running"),
                     "updated": L("갱신 {t}", "updated {t}"),
                     "noReading": L("관측값 없음", "no reading yet"),
                     "subscriptions": L("구독", "subscriptions"),
                     "remaining": L("잔량", "Remaining"),
-                    "pinnedMode": L("무조건 메인", "Pinned main"),
-                    "nextLaunch": L("다음 발사", "Next launch"),
+                    "pinnedMode": L("메인만 쓰기", "Main only"),
+                    "nextLaunch": L("다음 작업", "Next job"),
                     "runningSection": L("실행 중", "running"),
                     "notFound": L("dipstick CLI 를 찾을 수 없음", "dipstick CLI not found"),
-                    "barWindowLabel": L("메뉴바 표시", "Menu bar"),
+                    "barWindowLabel": L("메뉴바에 보일 것", "In the menu bar"),
                     "aiTitle": L("AI 남은 사용량", "AI quota left"),
                     "left": L("남음", "left"),
                     "resetsAt": L("{t} 리셋", "resets {t}"),
-                    "barBinds": L("먼저 소진", "binds"),
+                    "barBinds": L("자동", "Auto"),
+                    "barBoth": L("둘 다", "Both"),
                     "bar5h": L("5시간", "5h"),
                     "bar7d": L("7일", "7d"),
-                    "systemLabel": L("이 맥", "This Mac"),
+                    "settings": L("설정", "Settings"),
+                    "setGeneral": L("일반", "General"),
+                    "setLanguage": L("언어", "Language"),
+                    "setLangAuto": L("Mac 언어 따라가기", "Same as this Mac"),
+                    "setAtLogin": L("로그인할 때 자동으로 시작", "Start at login"),
+                    "setAlerts": L("한도가 부족하거나 회복되면 알림", "Notify when a limit runs low or recovers"),
+                    "setBarLimit": L("보일 한도", "Limit to show"),
+                    "setUpdates": L("업데이트", "Updates"),
+                    "setUpdateCheck": L("새 버전을 하루 한 번 확인", "Check for new versions daily"),
+                    "setUpdateInstall": L("새 버전을 자동으로 설치", "Install them automatically"),
+                    "updateCheck": L("지금 확인", "Check now"),
+                    "updateInstall": L("설치", "Install"),
+                    "updateFound": L("새 버전 {v}", "{v} is out"),
+                    "updateCurrent": L("최신 버전", "Up to date"),
+                    "updateInstalling": L("설치 중… 끝나면 다시 열림", "installing… it will reopen by itself"),
+                    "updateFailed": L("업데이트 실패", "Could not update"),
+                    "setReset": L("순서와 항목 되돌리기", "Reset order and items"),
+                    "chipHint": L("누르면 켜고 끄기, 끌면 순서 변경", "Click to show or hide · drag to reorder"),
+                    "moveLeft": L("왼쪽으로", "Move left"),
+                    "moveRight": L("오른쪽으로", "Move right"),
+                    "moveUp": L("위로", "Move up"),
+                    "moveDown": L("아래로", "Move down"),
                     "login": L("로그인…", "Sign in…"),
                     "loginShort": L("로그인", "sign in"),
                     "loginNeeded": L("로그인 만료", "Login expired"),
@@ -3144,14 +3210,13 @@ def main(argv):
                     "notifLowTitle": L("잔량 부족", "Running low"),
                     "notifBlockedTitle": L("잔량 소진", "Quota exhausted"),
                     "notifRecoveredTitle": L("회복됨", "Quota restored"),
-                    "notifLowBody": L("{sub} · {win} {pct}% — 회복 {reset}",
+                    "notifLowBody": L("{sub} · {win} {pct}% 남음 — {reset} 리셋",
                                       "{sub} · {win} {pct}% — recovers {reset}"),
-                    "notifRecoveredBody": L("{sub} 다시 태울 수 있음 — {win} {pct}%",
+                    "notifRecoveredBody": L("{sub} 다시 쓸 수 있음 — {win} {pct}%",
                                             "{sub} is usable again — {win} {pct}%"),
-                    "notifications": L("알림", "Alerts"),
-                    "refreshing": L("동기화 중…", "syncing…"),
-                    "syncedAt": L("동기화 {t}", "synced {t}"),
-                    "syncFailed": L("동기화 실패 — 이전 값 표시 중", "sync failed — showing last values"),
+                    "refreshing": L("확인 중…", "checking…"),
+                    "syncedAt": L("{t} 확인", "checked {t}"),
+                    "syncFailed": L("확인 실패 — 마지막 값 표시 중", "check failed — showing last values"),
                 },
             }, ensure_ascii=False, indent=2))
             return 0

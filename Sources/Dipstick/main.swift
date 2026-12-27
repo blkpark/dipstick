@@ -26,6 +26,7 @@ struct Snapshot: Decodable {
     /// Korean reading ends up next to an English "resets in 1h 28m".
     let strings: [String: String]
     let lang: String?
+    let langSetting: String?
 }
 
 struct Subscription: Decodable {
@@ -69,6 +70,7 @@ struct Window: Decodable {
     let remaining: Double
     let state: String
     let why: String
+    let pace: String?       // the same in everyday words
     let resetsAt: String?
     let resetsIn: String
     let imminent: Bool
@@ -85,29 +87,8 @@ struct Running: Decodable {
 
 // MARK: - Status bar rendering
 
-/// Menu bar space is scarce: the vendor alone, without the plan.
 func shortName(_ sub: String) -> String {
-    let words = sub.split(separator: " ")
-    if sub.hasPrefix("Codex") { return "CODEX" }
-    if sub.hasPrefix("Claude") { return "CLAUDE" }
-    if sub.hasPrefix("Antigravity") { return "AGY" }
-    return String(words.first ?? "?").uppercased()
-}
-
-/// Draws one small column per subscription -- label above, reading below -- and
-/// returns it as the status item image.
-///
-/// The menu bar is translucent, so whatever wallpaper is behind it shows through:
-/// coloured text over a colourful desktop is unreadable, and a green figure on a
-/// green wallpaper disappears entirely. Text is therefore drawn in the system
-/// label colour, which macOS flips for a light or dark menu bar, and the state
-/// rides on a small filled dot instead. Drawing to an image rather than hosting a
-/// custom view keeps the normal button behaviour: one click still opens the menu.
-/// "/12344" after the figure when the subscription holds spendable credits.
-/// Display only -- credits never enter the pick.
-func creditSuffix(_ sub: Subscription) -> String {
-    guard let c = sub.credits, c.enabled, let left = c.remaining, left >= 1 else { return "" }
-    return "/" + compactCount(left)
+    sub.hasPrefix("Antigravity") ? "AGY" : String(sub.split(separator: " ").first ?? "?").uppercased()
 }
 
 /// 36411 -> "36k", 1250 -> "1.2k", 999 -> "999". Rounded down, so the bar never
@@ -121,66 +102,115 @@ func compactCount(_ v: Double) -> String {
     return "\(Int(v.rounded(.down)))"
 }
 
+/// One quota in the menu bar: a subscription, or one model family of it where
+/// the families are metered apart (Antigravity).
+struct Lane {
+    let id: String              // for the user's own order and picks
+    let title: String
+    let state: String           // the worst of its windows, shown or not
+    let credit: String?
+    let windows: [Window]
+}
+
+func isTrouble(_ state: String) -> Bool { state == "LOW" || state == "BLOCKED" }
+
+/// What the bar says about a subscription. `prefer` picks the window for quiet
+/// times; once any window of a lane runs low, all of them show, whatever was
+/// picked, and so do the credits that could stand in.
+func lanes(_ sub: Subscription, prefer: String?, logo: Bool) -> [Lane] {
+    var pools: [String?] = []
+    for w in sub.windows where !pools.contains(w.pool) { pools.append(w.pool) }
+    // The logo already names the vendor, so the title is the plan or the family.
+    let plan = sub.sub.split(separator: " ").dropFirst().joined(separator: " ").uppercased()
+    return pools.map { pool in
+        // The plan's own window comes first; per-model caps of the same length
+        // (Fable) stay in the panel.
+        var ws: [Window] = []
+        for w in sub.windows where w.pool == pool && !ws.contains(where: { $0.minutes == w.minutes }) { ws.append(w) }
+        ws.sort { ($0.minutes ?? 0) < ($1.minutes ?? 0) }
+        let bad = ws.contains { isTrouble($0.state) }
+        var shown = ws
+        if !bad, prefer != "both" {
+            let want: Double? = prefer == "5h" ? 300 : prefer == "7d" ? 10080 : nil
+            shown = [ws.first { $0.minutes == want && want != nil } ?? ws.min { $0.remaining < $1.remaining }].compactMap { $0 }
+        }
+        let family = pool.map {
+            $0.replacingOccurrences(of: " 계열", with: "").replacingOccurrences(of: " models", with: "")
+                .replacingOccurrences(of: " and ", with: "·").uppercased()
+        }
+        let own = family ?? plan
+        let title = logo && !own.isEmpty ? own : [shortName(sub.sub), own].filter { !$0.isEmpty }.joined(separator: " ")
+        let rank = ["BLOCKED", "LOW", "STALE", "TIGHT"]
+        var credit: String?
+        if bad, let c = sub.credits, c.enabled, let left = c.remaining, left >= 1 { credit = "+" + compactCount(left) }
+        return Lane(id: sub.key + "/" + (family ?? ""), title: title, state: rank.first { r in ws.contains { $0.state == r } } ?? "GO", credit: credit, windows: shown)
+    }
+}
+
+/// Every quota there is to show, in the user's order. The main subscription
+/// leads whatever that order is: it is the one work goes to.
+func barLanes(_ subs: [Subscription], prefer: String?) -> [(sub: Subscription, lane: Lane)] {
+    let all = subs.flatMap { sub -> [(sub: Subscription, lane: Lane)] in
+        let logo = Logos.glyph(sub.sub) != nil
+        let own = lanes(sub, prefer: prefer, logo: logo)
+        // Signed out before the first reading: nothing to show but that.
+        let none = Lane(id: sub.key + "/", title: shortName(sub.sub), state: "LOW", credit: nil, windows: [])
+        return (own.isEmpty && sub.login?.needed == true ? [none] : own).map { (sub, $0) }
+    }
+    let placed = BarPrefs.arranged(all, by: "aiOrder") { $0.lane.id }
+    return placed.filter { $0.sub.isMain } + placed.filter { !$0.sub.isMain }
+}
+
+/// "5h", "1w": short enough to sit beside every figure.
+func spanLabel(_ minutes: Double?) -> String {
+    guard let m = minutes, m > 0 else { return "" }
+    return m == 10080 ? "1w" : m >= 1440 ? "\(Int(m / 1440))d" : "\(Int(m / 60))h"
+}
+
+/// Per subscription its logo, then per quota two lines: the plan with a dot for
+/// its state, and what is left of each window shown. The figures stay white or
+/// black, because the wallpaper shows through the bar and coloured text drowns
+/// in it; the one window that is short gets a filled plate instead.
 func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginText: String,
                   appearance: NSAppearance?) -> NSImage {
-    // Three variants rendered side by side against the system readouts settled
-    // this: the plain sans at semibold matches them exactly, where SF Mono's
-    // mechanical glyphs read as heavier than they are and a condensed regular
-    // label washes out. Digits stay monospaced so the figures do not twitch as
-    // values change.
-    // Medium, not light: over a busy wallpaper a light 8.5pt label disappears.
     let nameFont = NSFont.systemFont(ofSize: 8.5, weight: .medium)
+    let unitFont = NSFont.systemFont(ofSize: 8.5, weight: .medium)
     let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
-    let gap: CGFloat = 9, height: CGFloat = 22
-
     let pinFont = NSFont.systemFont(ofSize: 7.5, weight: .bold)
-    let pinPadX: CGFloat = 4, pinGap: CGFloat = 4
+    let height: CGFloat = 22, logoSize: CGFloat = 15, dot: CGFloat = 7.5, figureGap: CGFloat = 6
+    let valueY = 2 - abs(valueFont.descender)
 
-    struct Column {
-        let state: String
-        let logo: NSImage?
-        let name: NSAttributedString
-        let value: NSAttributedString
-        let pin: NSAttributedString?
-        let width: CGFloat
-    }
-    let dot: CGFloat = 7.5          // green or yellow, ahead of the name; trouble gets a plate instead
-    let logoSize: CGFloat = 15, logoGap: CGFloat = 4
-    var columns: [Column] = []
+    struct Figure { let unit, value: NSAttributedString; let state: String; let width: CGFloat }
+    struct Column { let title: NSAttributedString; let state: String; let pin: NSAttributedString?; let figures: [Figure]; let width: CGFloat }
 
-    for sub in subs {
-        // A frozen figure is worse than none: it reads as current.
-        let signIn = sub.login?.needed == true
-        let win = bindingWindow(sub, prefer: prefer)
-        guard signIn || win != nil else { continue }
-        // One figure per column. The dot and the countdown that used to sit here
-        // made three things compete in 22 points; the panel has room for both.
-        // Pinned mode means this one pool takes every launch; the label says so
-        // right where the figure is read. The marker is a filled pill -- label
-        // colour behind inverted text -- because a coloured word at 8pt washed
-        // out against the translucent bar where a solid shape does not.
-        let pin: NSAttributedString? = (pinned && sub.isMain)
-            ? NSAttributedString(string: "PIN", attributes: [
-                .font: pinFont,
-                .foregroundColor: NSColor.controlBackgroundColor,
-                .kern: 0.5])
-            : nil
-        // The figure itself stays white or black. TIGHT is a dot; LOW and BLOCKED
-        // fill the column, so a filled column always means something to act on.
-        let state = signIn ? "LOW" : (win?.state ?? "")
+    func figure(_ unit: String, _ value: String, _ state: String) -> Figure {
         let ink: NSColor = alarmPlate(state) == nil ? .labelColor : .white
-        let value = NSAttributedString(
-            string: signIn ? loginText
-                : "\(Int((win?.remaining ?? 0).rounded()))%" + creditSuffix(sub),
-            attributes: [.font: valueFont, .foregroundColor: ink])
-        let name = NSAttributedString(string: shortName(sub.sub), attributes: [.font: nameFont, .foregroundColor: ink, .kern: 0.6])
-        let nameBlock = dot + name.size().width
-            + (pin.map { $0.size().width + pinPadX * 2 + pinGap } ?? 0)
-        let logo = Logos.glyph(sub.sub)
-        columns.append(Column(state: state, logo: logo, name: name, value: value, pin: pin,
-                              width: max(nameBlock, value.size().width) + (logo == nil ? 0 : logoSize + logoGap)))
+        let u = NSAttributedString(string: unit, attributes: [.font: unitFont, .foregroundColor: ink])
+        let v = NSAttributedString(string: value, attributes: [.font: valueFont, .foregroundColor: ink])
+        return Figure(unit: u, value: v, state: state, width: (unit.isEmpty ? 0 : u.size().width + 2) + v.size().width)
     }
-    guard !columns.isEmpty else {
+
+    var groups: [(sub: String, logo: NSImage?, columns: [Column])] = []
+    let hidden = BarPrefs.hidden
+    for (sub, lane) in barLanes(subs, prefer: prefer) where !hidden.contains(lane.id) {
+        let signIn = sub.login?.needed == true, again = groups.last?.sub == sub.key
+        // A frozen figure is worse than none: it reads as current. Once is enough.
+        if signIn, groups.contains(where: { $0.sub == sub.key }) { continue }
+        let title = NSAttributedString(string: lane.title + (lane.credit.map { "  " + $0 } ?? ""),
+                                       attributes: [.font: nameFont, .foregroundColor: NSColor.labelColor, .kern: 0.5])
+        // Pinned: this one pool takes every launch. A filled pill, because a
+        // coloured word at 8pt washes out against the translucent bar.
+        let pin = pinned && sub.isMain && !again
+            ? NSAttributedString(string: "PIN", attributes: [.font: pinFont, .foregroundColor: NSColor.controlBackgroundColor, .kern: 0.5]) : nil
+        let figures = signIn ? [figure("", loginText, "LOW")]
+            : lane.windows.map { figure(spanLabel($0.minutes), "\(Int($0.remaining.rounded()))%", $0.state) }
+        let top = dot + title.size().width + (pin.map { $0.size().width + 12 } ?? 0)
+        let bottom = figures.reduce(0) { $0 + $1.width } + figureGap * CGFloat(max(0, figures.count - 1))
+        let column = Column(title: title, state: signIn ? "LOW" : lane.state, pin: pin, figures: figures, width: ceil(max(top, bottom)))
+        // Families of one subscription share its logo while they stand together.
+        if again { groups[groups.count - 1].columns.append(column) } else { groups.append((sub.key, Logos.glyph(sub.sub), [column])) }
+    }
+    guard !groups.isEmpty else {
         let empty = NSImage(size: NSSize(width: 46, height: height))
         empty.lockFocus()
         NSAttributedString(string: "dipstick", attributes: [
@@ -193,69 +223,65 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
 
     // One plate behind all of them, with the vendors' logos or else a mark: these
     // are AI quotas, not another row of system readings.
-    let mark = columns.contains { $0.logo != nil } ? nil : NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
+    let mark = groups.contains { $0.logo != nil } ? nil : NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 10.5, weight: .regular).applying(.init(paletteColors: [.labelColor])))
-    let lead: CGFloat = 6 + (mark.map { $0.size.width + 5 } ?? 0), tail: CGFloat = 7
-    let total = lead + columns.reduce(0) { $0 + $1.width } + gap * CGFloat(columns.count - 1) + tail
+    let edge: CGFloat = 7, groupGap: CGFloat = 11, laneGap: CGFloat = 9, logoGap: CGFloat = 5
+    var total = edge * 2 + (mark.map { $0.size.width + 5 } ?? 0) + groupGap * CGFloat(groups.count - 1)
+    for g in groups {
+        total += (g.logo == nil ? 0 : logoSize + logoGap) + g.columns.reduce(0) { $0 + $1.width } + laneGap * CGFloat(g.columns.count - 1)
+    }
     let image = NSImage(size: NSSize(width: ceil(total), height: height))
     let paint = {
         NSColor.labelColor.withAlphaComponent(0.13).setFill()
-        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: ceil(total), height: height), xRadius: 6, yRadius: 6).fill()
+        NSBezierPath(roundedRect: NSRect(origin: .zero, size: image.size), xRadius: 6, yRadius: 6).fill()
+        var x = edge
         if let mark {
-            mark.draw(in: NSRect(x: 6, y: (height - mark.size.height) / 2, width: mark.size.width, height: mark.size.height))
+            mark.draw(in: NSRect(x: x, y: (height - mark.size.height) / 2, width: mark.size.width, height: mark.size.height))
+            x += mark.size.width + 5
         }
-        var left = lead
-        for column in columns {
-            if let plate = alarmPlate(column.state) {
-                plate.setFill()
-                NSBezierPath(roundedRect: NSRect(x: left - 3.5, y: 1, width: column.width + 7, height: height - 2), xRadius: 4, yRadius: 4).fill()
-            }
-            var x = left, width = column.width
-            if let logo = column.logo {
-                logo.drawInk(alarmPlate(column.state) == nil ? .labelColor : .white,
-                             in: NSRect(x: x, y: (height - logoSize) / 2, width: logoSize, height: logoSize))
+        for (_, logo, columns) in groups {
+            if let logo {
+                logo.drawInk(.labelColor, in: NSRect(x: x, y: (height - logoSize) / 2, width: logoSize, height: logoSize))
                 x += logoSize + logoGap
-                width -= logoSize + logoGap
             }
-            let nameSize = column.name.size(), valueSize = column.value.size()
-            // Positions come from the font metrics rather than tuned constants:
-            // the label sits flush to the top of the bar and the figure's baseline
-            // is pinned near the bottom, so raising the point size can never make
-            // the two boxes collide.
-            let nameY = height - nameSize.height
-            let valueY = 2 - abs(valueFont.descender)
-            let pinSize = column.pin?.size() ?? .zero
-            let pillW = column.pin != nil ? pinSize.width + pinPadX * 2 : 0
-            let block = dot + nameSize.width + (column.pin != nil ? pinGap + pillW : 0)
-            let nameX = x + (width - block) / 2 + dot
-            colour(for: column.state).setFill()
-            if alarmPlate(column.state) != nil { NSColor.white.setFill() }
-            NSBezierPath(ovalIn: NSRect(x: nameX - dot, y: nameY + nameSize.height / 2 - 2.5, width: 5, height: 5)).fill()
-            column.name.draw(at: NSPoint(x: nameX, y: nameY))
-            if let pin = column.pin {
-                let pillH = pinSize.height + 1.5
-                let pillRect = NSRect(x: nameX + nameSize.width + pinGap,
-                                      y: nameY + (nameSize.height - pillH) / 2 - 0.5,
-                                      width: pillW, height: pillH)
-                NSColor.labelColor.setFill()
-                NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2, yRadius: pillH / 2).fill()
-                pin.draw(at: NSPoint(x: pillRect.minX + pinPadX, y: pillRect.minY + 0.5))
+            for column in columns {
+                let size = column.title.size(), y = height - size.height
+                colour(for: column.state).setFill()
+                NSBezierPath(ovalIn: NSRect(x: x, y: y + size.height / 2 - 2.5, width: 5, height: 5)).fill()
+                column.title.draw(at: NSPoint(x: x + dot, y: y))
+                if let pin = column.pin {
+                    let p = pin.size(), pill = NSRect(x: x + dot + size.width + 4, y: y + (size.height - p.height - 1.5) / 2 - 0.5,
+                                                      width: p.width + 8, height: p.height + 1.5)
+                    NSColor.labelColor.setFill()
+                    NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+                    pin.draw(at: NSPoint(x: pill.minX + 4, y: pill.minY + 0.5))
+                }
+                var fx = x
+                for f in column.figures {
+                    if let plate = alarmPlate(f.state) {
+                        plate.setFill()
+                        NSBezierPath(roundedRect: NSRect(x: fx - 2.5, y: 0.5, width: f.width + 5, height: 12), xRadius: 3, yRadius: 3).fill()
+                    }
+                    var vx = fx
+                    if f.unit.length > 0 {
+                        f.unit.draw(at: NSPoint(x: fx, y: 2 - abs(unitFont.descender)))
+                        vx += f.unit.size().width + 2
+                    }
+                    f.value.draw(at: NSPoint(x: vx, y: valueY))
+                    fx += f.width + figureGap
+                }
+                x += column.width + laneGap
             }
-            column.value.draw(at: NSPoint(x: x + (width - valueSize.width) / 2, y: valueY))
-            left += column.width + gap
+            x += groupGap - laneGap
         }
     }
     image.lockFocus()
-    // resolve labelColor against the menu bar's appearance, not the app's
     if let appearance { appearance.performAsCurrentDrawingAppearance(paint) } else { paint() }
     image.unlockFocus()
-    image.isTemplate = false        // a tinted figure must keep its colour
+    image.isTemplate = false
     return image
 }
 
-// MARK: - Presentation
-
-/// Colours match the web UI so the two readouts never disagree at a glance.
 func colour(for state: String) -> NSColor {
     switch state {
     case "GO": return NSColor.systemGreen
@@ -267,23 +293,27 @@ func colour(for state: String) -> NSColor {
     }
 }
 
+/// A panel hanging from a window that cannot be key cannot be key either, and
+/// loses its first press.
+final class Hook: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+/// The panel opens without the app coming forward; its first press must count.
+final class PanelHost<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+func inVendorOrder(_ subs: [Subscription]) -> [Subscription] {
+    let vendors = ["Claude", "Codex", "Antigravity"]
+    func rank(_ s: Subscription) -> Int { vendors.firstIndex { s.sub.hasPrefix($0) } ?? vendors.count }
+    return subs.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+}
+
 /// The window that actually constrains new work: the one `--json` marked as
 /// binding, falling back to the lowest reading.
-/// The window a column leads with. `prefer` pins one horizon so the figures stay
-/// comparable across subscriptions; a subscription that has no window of that
-/// length (Codex meters a 7-day window only) falls back to the constraining one
-/// rather than dropping out of the bar entirely.
-func bindingWindow(_ sub: Subscription, prefer: String? = nil) -> Window? {
-    if let want = prefer, want != "binds" {
-        let target: Double = (want == "5h") ? 300 : 10080
-        let matches = sub.windows.filter { $0.minutes == target }
-        // Account-wide before per-model: a Max plan carries both a 7-day window
-        // and a 7-day Fable cap, and the plan's own figure is the headline.
-        if let hit = matches.first(where: { $0.pool == nil }) ?? matches.first {
-            return hit
-        }
-    }
-    return sub.windows.first(where: { $0.binds }) ?? sub.windows.min(by: { $0.remaining < $1.remaining })
+func bindingWindow(_ sub: Subscription) -> Window? {
+    sub.windows.first(where: { $0.binds }) ?? sub.windows.min(by: { $0.remaining < $1.remaining })
 }
 
 // MARK: - Running the CLI
@@ -318,7 +348,7 @@ enum CLI {
 
 // MARK: - App
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let popover: NSPopover = {
         let p = NSPopover()
@@ -326,10 +356,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.animates = false
         return p
     }()
+    /// The panel hangs from this instead of the status item, whose width changes
+    /// as chips are moved or hidden and would drag the open panel along.
+    private lazy var hook: NSWindow = {
+        let w = Hook(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.ignoresMouseEvents = true
+        w.level = .statusBar
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        w.contentView = NSView()
+        return w
+    }()
+    private var closedAt = Date.distantPast
+    private var repaintLater: Timer?
+    private var settings: NSWindow?
+    private var again = false
     private var timer: Timer?
     let system = SystemItems()
     var snapshot: Snapshot?
-    var serverPort = 8787
+    let dashboard = Dashboard()
+    let updater = Updater()
     // Sync visibility: a refresh used to happen with no trace, so there was no
     // telling whether the numbers were fresh or the app was quietly stuck.
     var refreshing = false
@@ -372,11 +420,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         system.apply()
         refresh()
+        updater.onChange = { [weak self] in self?.repaint() }
+        updater.isQuiet = { [weak self] in
+            guard let self else { return false }
+            return !self.popover.isShown && self.settings?.isVisible != true && !self.dashboard.isOpen
+                && self.system.monitor.watching == nil
+        }
+        updater.start()
         // Five minutes: the Claude endpoint rate-limits polling and the CLI caches
         // its response for the same interval, so anything faster only burns CPU.
         timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             self?.refresh()
         }
+    }
+
+    /// A setting the CLI keeps. A reading already under way was made without it.
+    private func change(_ args: [String]) {
+        CLI.run(args)
+        if refreshing { again = true } else { refresh() }
     }
 
     @objc func refresh() {
@@ -401,9 +462,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.snapshot = snap    // a failed run keeps the last good numbers
                     self.lastSync = Date()
                     self.system.monitor.ko = snap.lang == "ko"
+                    self.dashboard.update(title: self.dashboardTitle)
                 }
                 self.item.button?.alphaValue = 1
                 self.repaint()
+                if self.again {
+                    self.again = false
+                    self.refresh()
+                }
                 if let dir = self.snapshotDir {
                     if self.snapshot == nil { fputs("dipstick: no snapshot data\n", stderr); exit(1) }
                     self.saveSnapshots(to: dir)
@@ -416,7 +482,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// post an alert only when the state crosses in or out of trouble. STALE is
     /// excluded on both sides: an aged reading changing is not news.
     private func notifyTransitions(_ snap: Snapshot) {
-        let strings = snap.strings ?? [:]
+        let strings = snap.strings
         var seen: [String: String] = [:]
         for sub in snap.subscriptions {
             guard let win = bindingWindow(sub) else { continue }
@@ -511,22 +577,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func repaint() {
         updateTitle()
-        if popover.isShown {
-            popover.contentViewController?.view = makePanel()
+        guard popover.isShown || settings?.isVisible == true else { return }
+        guard !ChipRow.held else {
+            repaintLater?.invalidate()
+            repaintLater = .scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in self?.repaint() }
+            return
         }
+        if settings?.isVisible == true { repaintSettings() }
+        guard popover.isShown, let panel = popover.contentViewController?.view as? PanelHost<PanelView> else { return }
+        panel.rootView = panelView()
+        popover.contentSize = panel.fittingSize
     }
 
-    /// Main first, then whatever is tightest: the readings most likely to stop
-    /// work. Every subscription with a reading gets a column — a fourth one
-    /// costs ~35pt, and the cap of three silently hid Claude, which is exactly
-    /// the pool whose floor matters most here.
+    /// Every subscription with a reading, always in the same place: Claude, Codex,
+    /// Antigravity, then the rest.
     func orderedSubs(_ snap: Snapshot) -> [Subscription] {
-        let bar = snap.barWindow
-        let withData = snap.subscriptions.filter { !$0.windows.isEmpty || $0.login?.needed == true }
-        return withData.filter(\.isMain)
-            + withData.filter { !$0.isMain }
-                .sorted { (bindingWindow($0, prefer: bar)?.remaining ?? 101)
-                            < (bindingWindow($1, prefer: bar)?.remaining ?? 101) }
+        inVendorOrder(snap.subscriptions).filter { !$0.windows.isEmpty || $0.login?.needed == true }
     }
 
     private func updateTitle() {
@@ -551,39 +617,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: menu actions
 
-    @objc func openDashboard() {
-        // A live page when one is already being served, a written file otherwise.
-        // Spawning a server to read a page left a process running for the rest of
-        // the session, which is a lot of machinery for a detail view -- and the
-        // fixed wait before opening the URL raced the bind often enough to land
-        // on a connection error. The file needs nothing running at all.
-        if portIsOpen(serverPort),
-           let url = URL(string: "http://127.0.0.1:\(serverPort)/") {
-            NSWorkspace.shared.open(url)
-            return
-        }
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dipstick-dashboard.html")
-        guard CLI.run(["--html", out.path]) != nil,
-              FileManager.default.fileExists(atPath: out.path) else { return }
-        NSWorkspace.shared.open(out)
+    func openDashboard() {
+        popover.performClose(nil)
+        dashboard.open(title: dashboardTitle) { [weak self] in self?.refresh() }
     }
 
-    private func portIsOpen(_ port: Int) -> Bool {
-        let sock = socket(AF_INET, SOCK_STREAM, 0)
-        guard sock >= 0 else { return false }
-        defer { close(sock) }
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(UInt16(port).bigEndian)
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let ok = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-            }
-        }
-        return ok
-    }
+    private var dashboardTitle: String { "Dipstick " + (snapshot?.strings["openDashboard"] ?? "Dashboard") }
 
 }
 
@@ -612,7 +651,7 @@ extension AppDelegate {
                                     credits: s.credits, login: s.login)
             },
             runningCodex: raw.runningCodex, mainMode: raw.mainMode,
-            barWindow: raw.barWindow, nextLaunch: raw.nextLaunch, strings: raw.strings, lang: raw.lang)
+            barWindow: raw.barWindow, nextLaunch: raw.nextLaunch, strings: raw.strings, lang: raw.lang, langSetting: raw.langSetting)
         snapshot = snap
         defer { snapshot = raw }
         try? FileManager.default.createDirectory(
@@ -701,38 +740,44 @@ extension AppDelegate {
 // MARK: - Popover
 
 extension AppDelegate {
-    func makePanel() -> NSView {
-        let view = PanelView(
+    private func panelView() -> PanelView {
+        PanelView(
             snapshot: snapshot,
             cliMissing: CLI.path == nil,
             refreshing: refreshing,
             lastSync: lastSync,
             lastSyncFailed: lastSyncFailed,
             onPick: { [weak self] key in
-                CLI.run(["--set-main", key])
-                self?.refresh()
+                self?.change(["--set-main", key])
             },
             onLogin: { [weak self] login in self?.signIn(login) },
             signingIn: signInUntil.map { $0 > Date() } ?? false,
             onCodex: { [weak self] key in
-                CLI.run(["--set-codex", key])
-                self?.refresh()
+                self?.change(["--set-codex", key])
             },
             onMode: { [weak self] mode in
-                CLI.run(["--main-mode", mode])
-                self?.refresh()
+                self?.change(["--main-mode", mode])
             },
-            onBarWindow: { [weak self] w in
-                CLI.run(["--bar-window", w])
-                self?.refresh()
-            },
-            systemShown: system.shown,
-            onSystem: { [weak self] m in
-                guard let self else { return }
-                self.system.shown.formSymmetricDifference([m])
-                self.repaint()
+            onCardOrder: { [weak self] keys in
+                BarPrefs.save("cardOrder", keys)
+                self?.repaint()
             },
             onDashboard: { [weak self] in self?.openDashboard() },
+            onSettings: { [weak self] in self?.openSettings() },
+            updater: updater,
+            onRefresh: { [weak self] in self?.refresh() },
+            onQuit: { NSApp.terminate(nil) })
+    }
+
+    private func settingsView() -> SettingsView {
+        SettingsView(
+            snapshot: snapshot,
+            onLanguage: { [weak self] in self?.change(["--lang", $0]) },
+            atLogin: LoginItem.on,
+            onAtLogin: { [weak self] in
+                LoginItem.on = $0
+                self?.repaint()
+            },
             alertsOn: alertsOn,
             onAlerts: { [weak self] on in
                 guard let self else { return }
@@ -743,9 +788,72 @@ extension AppDelegate {
                 }
                 self.repaint()
             },
-            onRefresh: { [weak self] in self?.refresh() },
-            onQuit: { NSApp.terminate(nil) })
-        let hosting = NSHostingView(rootView: view)
+            onBarWindow: { [weak self] in self?.change(["--bar-window", $0]) },
+            aiChips: snapshot.map { snap in
+                let hidden = BarPrefs.hidden
+                return barLanes(orderedSubs(snap), prefer: snap.barWindow).map {
+                    Chip(id: $0.lane.id, title: $0.lane.title, icon: Logos.icon($0.sub.sub), on: !hidden.contains($0.lane.id))
+                }
+            } ?? [],
+            onAI: { [weak self] id in
+                BarPrefs.save("aiHidden", Array(BarPrefs.hidden.symmetricDifference([id])))
+                self?.repaint()
+            },
+            onAIOrder: { [weak self] ids in
+                BarPrefs.save("aiOrder", ids)
+                self?.repaint()
+            },
+            systemChips: system.arranged.map { Chip(id: $0.rawValue, title: $0.label, on: system.shown.contains($0)) },
+            onSystem: { [weak self] id in
+                guard let self, let m = Metric(rawValue: id) else { return }
+                self.system.shown.formSymmetricDifference([m])
+                self.repaint()
+            },
+            onSystemOrder: { [weak self] ids in
+                guard let self else { return }
+                BarPrefs.save("systemOrder", ids)
+                self.system.apply()
+                self.repaint()
+            },
+            onReset: { [weak self] in
+                guard let self else { return }
+                ["aiOrder", "aiHidden", "systemOrder", "systemBar", "cardOrder"].forEach(UserDefaults.standard.removeObject)
+                self.system.apply()
+                self.repaint()
+            },
+            updater: updater)
+    }
+
+    func openSettings() {
+        popover.performClose(nil)
+        ChipRow.held = false
+        let w = settings ?? {
+            let w = AppWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = PanelHost(rootView: settingsView())
+            settings = w
+            repaintSettings()
+            w.center()
+            return w
+        }()
+        repaintSettings()
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    private func repaintSettings() {
+        guard let w = settings, let host = w.contentView as? PanelHost<SettingsView> else { return }
+        w.title = "Dipstick " + (snapshot?.strings["settings"] ?? "Settings")
+        host.rootView = settingsView()
+        let size = host.fittingSize
+        guard w.contentLayoutRect.size != size else { return }
+        let top = w.frame.maxY
+        w.setContentSize(size)
+        w.setFrameTopLeftPoint(NSPoint(x: w.frame.minX, y: top))      // grows downwards
+    }
+
+    func makePanel() -> NSView {
+        let hosting = PanelHost(rootView: panelView())
         // NSHostingView does not size a popover for you: without this the panel
         // is clipped to the popover's default height.
         hosting.frame.size = hosting.fittingSize
@@ -755,15 +863,26 @@ extension AppDelegate {
 
     @objc func togglePanel() {
         if popover.isShown { return popover.performClose(nil) }
-        guard let button = item.button else { return }
+        // The press on the item has already dismissed the open panel.
+        guard Date().timeIntervalSince(closedAt) > 0.4 else { return }
+        ChipRow.held = false
+        guard let button = item.button, let place = button.window?.frame, let view = hook.contentView else { return }
         popover.contentViewController = {
             let controller = NSViewController()
             controller.view = makePanel()
             return controller
         }()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.delegate = self
+        hook.setFrame(place, display: false)
+        hook.makeKeyAndOrderFront(nil)
+        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         refresh()
+    }
+
+    func popoverDidClose(_ note: Notification) {
+        closedAt = Date()
+        hook.orderOut(nil)
     }
 }
 

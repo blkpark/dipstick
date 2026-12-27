@@ -23,15 +23,15 @@ def sub(name, wins, main=False, credit=None):
                 windows=wins, note="", credits=credit)
 week, five = 10080, 300
 d["subscriptions"] = [
-    sub("Claude Max", [win("5시간 창", 82, five, "3시간 10분 후", "페이스 여유 +19%p"),
-                       win("7일 창", 64, week, "3일 5시간 후", "페이스 여유 +18%p", binds=True)], main=True),
-    sub("Codex Pro", [win("7일 창", 28, week, "4일 2시간 후", "페이스 초과 -30%p", "LOW", True,
+    sub("Claude Max", [win("5시간 한도", 82, five, "3시간 10분 후", "고르게 쓸 때보다 19%p 더 남음"),
+                       win("7일 한도", 64, week, "3일 5시간 후", "고르게 쓸 때보다 18%p 더 남음", binds=True)], main=True),
+    sub("Codex Pro", [win("7일 한도", 28, week, "4일 2시간 후", "고르게 쓸 때보다 30%p 더 씀", "LOW", True,
                           out="이 속도면 내일 15시쯤 소진")],
-        credit=dict(enabled=True, text="크레딧 잔여 1,000 · 오늘 0.00 · 이번 주 0.00")),
-    sub("Antigravity", [win("7일 창", 71, week, "2일 8시간 후", "페이스 여유 +38%p", binds=True, pool="Gemini 계열"),
-                        win("5시간 창", 95, five, "4시간 30분 후", "거의 그대로 남음", pool="Gemini 계열"),
-                        win("7일 창", 100, week, "", "여유", pool="Claude·GPT 계열")])]
-d.update(main="Claude Max", mainMode="weighted", barWindow="7d", nextLaunch="Claude Max", runningCodex=[], lang="ko")
+        credit=dict(enabled=True, remaining=1000, text="크레딧 잔여 1,000 · 오늘 0.00 · 이번 주 0.00")),
+    sub("Antigravity", [win("7일 한도", 71, week, "2일 8시간 후", "고르게 쓸 때보다 38%p 더 남음", binds=True, pool="Gemini 계열"),
+                        win("5시간 한도", 95, five, "4시간 30분 후", "거의 그대로 남음", pool="Gemini 계열"),
+                        win("7일 한도", 100, week, "", "여유", pool="Claude·GPT 계열")])]
+d.update(main="Claude Max", mainMode="weighted", barWindow="binds", nextLaunch="Claude Max", runningCodex=[], lang="ko")
 json.dump(d, sys.stdout)' > "$WORK/demo.json"
 DIPSTICK_DEMO="$WORK/demo.json" DIPSTICK_WARMUP="${WARMUP:-300}" ./build/Dipstick.app/Contents/MacOS/Dipstick --snapshot "$WORK"
 

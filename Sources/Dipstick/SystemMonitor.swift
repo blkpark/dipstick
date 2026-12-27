@@ -440,11 +440,12 @@ final class SystemItems: NSObject, NSPopoverDelegate {
 
     var shown: Set<Metric> {
         get {
-            UserDefaults.standard.stringArray(forKey: "systemBar").map { Set($0.compactMap(Metric.init)) } ?? Metric.barDefault
+            BarPrefs.list("systemBar").map { Set($0.compactMap(Metric.init)) } ?? Metric.barDefault
         }
         set { UserDefaults.standard.set(newValue.map(\.rawValue), forKey: "systemBar"); apply() }
     }
-    private var ordered: [Metric] { Metric.allCases.filter(shown.contains) }
+    var arranged: [Metric] { BarPrefs.arranged(Metric.allCases, by: "systemOrder") { $0.rawValue } }
+    private var ordered: [Metric] { arranged.filter(shown.contains) }
 
     func apply() {
         let want = shown
@@ -520,13 +521,20 @@ final class SystemItems: NSObject, NSPopoverDelegate {
         guard let button = item?.button, let spot = spots.first(where: { $0.0 == m })?.1 else { return }
         last = m
         monitor.watching = m
-        let c = NSHostingController(rootView: SystemPanel(monitor: monitor, metric: m, tabs: ordered) { [weak self] in self?.open($0) })
-        c.sizingOptions = .preferredContentSize       // the process list arrives a moment later
-        popover.contentViewController = c
+        let view = SystemPanel(monitor: monitor, metric: m, tabs: ordered) { [weak self] in self?.open($0) }
         // A sliver at the button's edge, not the gauge itself: macOS reports every
         // press at the item's middle, and one inside the anchor only dismisses.
         let edge = button.isFlipped ? button.bounds.maxY - 1 : 0
-        popover.show(relativeTo: NSRect(x: inset(button) + spot.midX, y: edge, width: 1, height: 1), of: button, preferredEdge: .minY)
+        let anchor = NSRect(x: inset(button) + spot.midX, y: edge, width: 1, height: 1)
+        if popover.isShown, let c = popover.contentViewController as? NSHostingController<SystemPanel> {
+            c.rootView = view                         // another tab: same panel, so it can move there
+            popover.positioningRect = anchor
+            return
+        }
+        let c = NSHostingController(rootView: view)
+        c.sizingOptions = .preferredContentSize       // the process list arrives a moment later
+        popover.contentViewController = c
+        popover.show(relativeTo: anchor, of: button, preferredEdge: .minY)
         c.view.window?.makeKey()
     }
 

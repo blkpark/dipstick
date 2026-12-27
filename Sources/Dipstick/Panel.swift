@@ -37,6 +37,59 @@ func stateColor(_ state: String) -> Color {
 // MARK: - Pieces
 
 /// Quiet uppercase rule between groups, as in the system's own panels.
+/// Grows from empty when the panel opens and glides to each new reading.
+struct Fill: View {
+    let percent: Double
+    let tint: Color
+    @State private var shown = BarPrefs.fixed
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.18))
+                Capsule().fill(tint.gradient)
+                    .frame(width: shown || still ? max(percent > 0 ? 8 : 0, g.size.width * min(100, percent) / 100) : 0)
+            }
+            .animation(still ? nil : .spring(response: 0.55, dampingFraction: 0.9), value: percent)
+        }
+        .onAppear { withAnimation(still ? nil : .spring(response: 0.6, dampingFraction: 0.88)) { shown = true } }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A plain icon button that shows it can be pressed.
+struct IconButton: View {
+    let symbol: String, label: String
+    var busy = false
+    let action: () -> Void
+    @State private var over = false
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if busy && !still {
+                    TimelineView(.animation) { t in
+                        Image(systemName: symbol)
+                            .rotationEffect(.degrees(t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360))
+                    }
+                } else {
+                    Image(systemName: symbol).opacity(busy ? 0.4 : 1)
+                }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .frame(width: 22, height: 22)
+            .background(Color.secondary.opacity(over ? 0.25 : 0), in: Circle())
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain).disabled(busy)
+        .onHover { over = $0 }
+        .animation(.easeOut(duration: 0.12), value: over)
+        .accessibilityLabel(label)
+    }
+}
+
 struct SectionHeader: View {
     let title: String
     var body: some View {
@@ -120,23 +173,17 @@ struct WindowRow: View {
                 Text("\(Int(window.remaining.rounded()))%")
                     .font(.system(size: lead ? 22 : 15, weight: .semibold).monospacedDigit())
                     .foregroundStyle(alarming ? tint : Color.primary)
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.35), value: Int(window.remaining.rounded()))
                     .fixedSize()
                 Text(strings["left"] ?? "left").font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.secondary.opacity(0.18))
-                    Capsule().fill(tint.gradient)
-                        .frame(width: max(window.remaining > 0 ? 8 : 0, g.size.width * min(100, window.remaining) / 100))
-                }
-            }
-            .frame(height: lead ? 10 : 8)
-            .accessibilityHidden(true)
+            Fill(percent: window.remaining, tint: tint).frame(height: lead ? 10 : 8)
             if let out = window.runsOut {
                 Text(out).font(.system(size: 10)).foregroundStyle(alarming ? tint : Color.secondary)
             }
             if lead {
-                Text(window.why).font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(window.pace ?? window.why).font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -145,6 +192,7 @@ struct WindowRow: View {
 
 struct SubscriptionBlock: View {
     let sub: Subscription
+    let movable: Bool
     let strings: [String: String]
     let onPick: (String) -> Void
     let onLogin: (Login) -> Void
@@ -171,6 +219,10 @@ struct SubscriptionBlock: View {
                 }
                 Spacer(minLength: 6)
                 pick
+                if movable {
+                    Image(systemName: "line.3.horizontal").font(.system(size: 11))
+                        .foregroundStyle(.secondary).accessibilityHidden(true)
+                }
             }
             ForEach(Array(sub.windows.enumerated()), id: \.offset) { i, win in
                 // The pool heads its windows: beside each name it did not fit,
@@ -252,12 +304,10 @@ struct PanelView: View {
     let signingIn: Bool
     let onCodex: (String) -> Void
     let onMode: (String) -> Void
-    let onBarWindow: (String) -> Void
-    let systemShown: Set<Metric>
-    let onSystem: (Metric) -> Void
+    let onCardOrder: ([String]) -> Void
     let onDashboard: () -> Void
-    let alertsOn: Bool
-    let onAlerts: (Bool) -> Void
+    let onSettings: () -> Void
+    @ObservedObject var updater: Updater
     let onRefresh: () -> Void
     let onQuit: () -> Void
 
@@ -267,7 +317,7 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             scrollingBody
-            barSettings
+            updateRow
             footer
         }
         .fontDesign(.rounded)
@@ -281,11 +331,12 @@ struct PanelView: View {
                 Image(systemName: "sparkles").foregroundStyle(.purple)
                 Text(strings["aiTitle"] ?? "AI quota left").font(.system(size: 15, weight: .bold))
                 Spacer()
-                if let snap = snapshot {
-                    Text(String(snap.takenAt.suffix(8)))
-                        .font(.dsMono)
-                        .foregroundStyle(.tertiary)
-                }
+                syncLine
+                IconButton(symbol: "arrow.clockwise", label: strings["refresh"] ?? "Refresh", busy: refreshing, action: onRefresh)
+            }
+            if lastSyncFailed {
+                Label(strings["syncFailed"] ?? "check failed — showing last values", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10)).foregroundStyle(.orange).padding(.top, 4)
             }
 
             if cliMissing {
@@ -310,7 +361,7 @@ struct PanelView: View {
                     .controlSize(.mini)
                     Spacer(minLength: 8)
                     if let next = snap.nextLaunch {
-                        Text((strings["nextLaunch"] ?? "Next launch") + ":")
+                        Text(strings["nextLaunch"] ?? "Next job")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                         Text(next)
@@ -325,140 +376,80 @@ struct PanelView: View {
     /// The list is the only part that can grow without bound -- four
     /// subscriptions with several windows each already overflows a screen -- so
     /// it scrolls while the header and the actions stay put.
-    /// Fits the content when it is short and scrolls only when it is not — a
-    /// greedy ScrollView otherwise pads the panel to its cap with empty space.
-    private var scrollingBody: some View {
-        ViewThatFits(in: .vertical) {
-            listBody
-            ScrollView(.vertical) { listBody }
-        }
-        .frame(maxHeight: 510)
-        .padding(.top, 10)
-        .scrollIndicators(.automatic)
-    }
-
-    private var listBody: some View {
-            VStack(alignment: .leading, spacing: 0) {
-            if let snap = snapshot {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(snap.subscriptions.enumerated()), id: \.offset) { _, sub in
-                        SubscriptionBlock(sub: sub, strings: strings, onPick: onPick,
-                                          onLogin: onLogin, signingIn: signingIn, onCodex: onCodex)
-                    }
-                }
-
-                let running = snap.runningCodex.reduce(0) { $0 + $1.count }
-                if running > 0 {
-                    SectionHeader(title: strings["runningSection"] ?? "running")
-                    ForEach(Array(snap.runningCodex.prefix(4).enumerated()), id: \.offset) { _, proc in
-                        HStack {
-                            Text(proc.home.replacingOccurrences(
-                                of: NSHomeDirectory(), with: "~"))
-                                .font(.dsMono)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 8)
-                            Text("\(proc.count)").font(.dsValue)
-                        }
-                        .padding(.vertical, 1)
-                    }
-                }
-            }
-            }
-    }
-
-    /// What the menu bar shows: the AI side and this Mac, one row each.
-    @ViewBuilder private var barSettings: some View {
+    @ViewBuilder private var scrollingBody: some View {
         if let snap = snapshot {
-            VStack(alignment: .leading, spacing: 0) {
-                SectionHeader(title: strings["barWindowLabel"] ?? "Menu bar")
-                // Which horizon the bar leads with, on its own row: a segmented
-                // control next to the pin toggle overran the 340pt panel. A bar
-                // mixing 7-day and 5-hour columns has to be read twice, so the
-                // axis is a choice rather than whatever each pool happens to bind on.
-                HStack(spacing: 8) {
-                    Label("AI", systemImage: "sparkles")
-                        .font(.system(size: 11))
-                    Spacer(minLength: 8)
-                    Picker("", selection: Binding(
-                        get: { snap.barWindow ?? "binds" },
-                        set: { onBarWindow($0) })) {
-                        Text(strings["barBinds"] ?? "binds").tag("binds")
-                        Text(strings["bar5h"] ?? "5h").tag("5h")
-                        Text(strings["bar7d"] ?? "7d").tag("7d")
-                    }
-                    .pickerStyle(.segmented)
-                    .controlSize(.mini)
-                    .labelsHidden()
-                    .frame(width: 180)
-                }
-                .padding(.top, 7)
-
-                // This Mac's own gauges: one menu bar item each, on or off.
-                HStack(spacing: 3) {
-                    Label(strings["systemLabel"] ?? "This Mac", systemImage: "laptopcomputer").font(.system(size: 11)).fixedSize()
-                    Spacer(minLength: 8)
-                    ForEach(Metric.allCases) { m in
-                        let on = systemShown.contains(m)
-                        Button { onSystem(m) } label: {
-                            Text(m.label).font(.system(size: 9.5, weight: on ? .semibold : .regular))
-                                .foregroundStyle(on ? Color.white : Color.secondary)
-                                .fixedSize()
-                                .padding(.horizontal, 4).padding(.vertical, 2.5)
-                                .background(on ? Color.accentColor : Color.secondary.opacity(0.18),
-                                            in: RoundedRectangle(cornerRadius: 4))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(on ? .isSelected : [])
-                    }
-                }
-                .padding(.top, 7)
+            CardList(subs: cards(snap), up: strings["moveUp"] ?? "Move up", down: strings["moveDown"] ?? "Move down",
+                     onOrder: onCardOrder) { sub, movable in
+                SubscriptionBlock(sub: sub, movable: movable, strings: strings, onPick: onPick,
+                                  onLogin: onLogin, signingIn: signingIn, onCodex: onCodex)
+            } tail: {
+                running(snap)
             }
+            .frame(maxHeight: 510)
+            .padding(.top, 10)
+            .scrollIndicators(.automatic)
+        }
+    }
+
+    @ViewBuilder private func running(_ snap: Snapshot) -> some View {
+        if snap.runningCodex.contains(where: { $0.count > 0 }) {
+            SectionHeader(title: strings["runningSection"] ?? "running")
+            ForEach(Array(snap.runningCodex.prefix(4).enumerated()), id: \.offset) { _, proc in
+                HStack {
+                    Text(proc.home.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                        .font(.dsMono)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Text("\(proc.count)").font(.dsValue)
+                }
+                .padding(.vertical, 1)
+            }
+        }
+    }
+
+    /// The user's own order, else the usual one; main first either way. Apart from
+    /// the menu bar's order, or the cards would jump under the chip being moved.
+    private func cards(_ snap: Snapshot) -> [Subscription] {
+        let all = BarPrefs.arranged(inVendorOrder(snap.subscriptions), by: "cardOrder", id: \.key)
+        return all.filter(\.isMain) + all.filter { !$0.isMain }
+    }
+
+    @ViewBuilder private var updateRow: some View {
+        if case .available(let v) = updater.state {
+            HStack {
+                Label((strings["updateFound"] ?? "{v} is out").replacingOccurrences(of: "{v}", with: v), systemImage: "arrow.down.circle.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                Spacer()
+                Button(strings["updateInstall"] ?? "Install", action: updater.install).controlSize(.small)
+            }
+            .padding(.top, 10)
+        } else if updater.state == .installing {
+            Text(strings["updateInstalling"] ?? "installing…").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 10)
         }
     }
 
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Divider().padding(.top, 10).padding(.bottom, 8)
-            HStack(spacing: 14) {
-                Button(strings["openDashboard"] ?? "Open dashboard…", action: onDashboard)
-                Toggle(isOn: Binding(get: { alertsOn }, set: { onAlerts($0) })) {
-                    Text(strings["notifications"] ?? "Alerts").font(.system(size: 11))
-                }
-                .toggleStyle(.checkbox)
-                if refreshing {
-                    HStack(spacing: 5) {
-                        ProgressView().controlSize(.small)
-                        Text(strings["refreshing"] ?? "syncing…").foregroundStyle(.secondary)
-                    }
-                } else {
-                    Button(strings["refresh"] ?? "Refresh", action: onRefresh)
-                }
-                Spacer()
-                Button(strings["quit"] ?? "Quit", action: onQuit)
+        HStack(spacing: 8) {
+            Button(action: onDashboard) {
+                Label(strings["openDashboard"] ?? "Dashboard", systemImage: "chart.bar.xaxis")
             }
-            .buttonStyle(.link)
-            .font(.system(size: 11))
-            syncLine
+            Button(action: onSettings) { Label(strings["settings"] ?? "Settings", systemImage: "gearshape") }
+            Spacer()
+            Button(action: onQuit) { Label(strings["quit"] ?? "Quit", systemImage: "power") }
         }
+        .controlSize(.small)
+        .padding(.top, 11)
     }
 
-    /// When the numbers last actually changed hands -- the whole point of the
-    /// line is answering "is this current or stuck?" at a glance.
+    /// When the numbers last changed hands: is this current, or stuck?
     @ViewBuilder private var syncLine: some View {
-        if lastSyncFailed {
-            Label(strings["syncFailed"] ?? "sync failed — showing last values",
-                  systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.orange)
-                .padding(.top, 5)
+        if refreshing {
+            Text(strings["refreshing"] ?? "checking…").font(.system(size: 10)).foregroundStyle(.secondary)
         } else if let t = lastSync {
-            Text((strings["syncedAt"] ?? "synced {t}")
-                    .replacingOccurrences(of: "{t}",
-                        with: t.formatted(date: .omitted, time: .standard)))
-                .font(.system(size: 9.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
-                .padding(.top, 5)
+            Text((strings["syncedAt"] ?? "checked {t}")
+                    .replacingOccurrences(of: "{t}", with: t.formatted(date: .omitted, time: .shortened)))
+                .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
         }
     }
 }

@@ -30,4 +30,10 @@ TXT
 out="$root/build/Dipstick-$version.dmg"
 rm -f "$out"
 hdiutil create -volname "Dipstick" -srcfolder "$stage" -ov -format UDZO "$out" >/dev/null
+# The same app and CLI as a zip: what the app updates itself from.
+rm "$stage/Applications"
+ditto -c -k "$stage" "$root/build/Dipstick-$version.zip"
+# Homebrew installs this very file: keep its version and checksum in step.
+sum=$(shasum -a 256 "$out" | cut -d' ' -f1)
+sed -i '' -e "s/^  version \".*\"/  version \"$version\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sum\"/" "$root/Casks/dipstick.rb"
 echo "$out"
