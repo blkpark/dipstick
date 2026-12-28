@@ -54,3 +54,18 @@ assert spent == 3 and since == t0 + datetime.timedelta(hours=5), (spent, since)
 assert dip.credit_spent(db, "None", "balance", t0) == (None, None)
 
 print("ok")
+
+# Resets held: expired ones and used ones are not held, and a count above the
+# listed ones is still a count.
+at = lambda h: int((dip.now + datetime.timedelta(hours=h)).timestamp())
+row = lambda h, status="available": {"id": "x", "status": status, "title": "Full reset",
+                                     "description": "", "expiresAt": at(h) if h else None}
+held = dip.reset_credits({"rateLimitResetCredits": {
+    "availableCount": 5, "credits": [row(None), row(100), row(-1), row(20), row(50, "redeemed")]}})
+assert len(held) == 4, held
+assert [bool(r["expires"]) for r in held[:3]] == [True, True, False] and held[0]["expires"] < held[1]["expires"]
+assert dip.reset_credits({}) is None and dip.reset_credits({"rateLimitResetCredits": {"availableCount": 0, "credits": []}}) == []
+assert len(dip.reset_credits({"rateLimitResetCredits": {"availableCount": 2, "credits": None}})) == 2
+f = dip.facts(db, "Codex Pro", [{"resets_held": held}])[0]
+assert f["rows"][0]["soon"] and not f["rows"][1]["soon"] and f["rows"][3]["when"] == "", f
+print("resets held: ok")

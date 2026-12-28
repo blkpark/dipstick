@@ -269,6 +269,48 @@ struct WindowRow: View {
     }
 }
 
+/// A name on the left, its figures on the right, each under its own label.
+struct FactRow: View {
+    let fact: Fact
+
+    private var symbol: String {
+        ["reset": "ticket", "card": "creditcard", "bars": "chart.bar"][fact.icon] ?? "info.circle"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Label(fact.title, systemImage: symbol).labelStyle(.tight)
+                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                if !fact.value.isEmpty {
+                    Text(fact.value).font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(fact.rows.isEmpty ? .secondary : .primary)
+                }
+                ForEach(fact.items, id: \.label) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(item.label).font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text(item.value).font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    }
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            ForEach(Array(fact.rows.enumerated()), id: \.offset) { _, row in
+                HStack(spacing: 6) {
+                    Text(row.title).font(.system(size: 10.5)).padding(.leading, 17)
+                    Spacer(minLength: 6)
+                    Text(row.when).font(.system(size: 10, weight: row.soon ? .semibold : .regular).monospacedDigit())
+                        .foregroundStyle(row.soon ? Color.orange : .secondary)
+                }
+                .help(row.about)
+            }
+        }
+        .contentShape(Rectangle())
+        .help(fact.about)
+    }
+}
+
 struct SubscriptionBlock: View {
     let sub: Subscription
     let movable: Bool
@@ -316,12 +358,19 @@ struct SubscriptionBlock: View {
                     .padding(.top, 2)
             }
             if sub.problem == nil, sub.login?.daysLeft != nil { trouble }
-            if !sub.note.isEmpty, sub.problem == nil {
-                Label(sub.note, systemImage: "info.circle").labelStyle(.tight).font(.dsCaption).foregroundStyle(.tertiary)
+            let note = sub.brief ?? sub.note
+            if !note.isEmpty, sub.problem == nil {
+                Label(note, systemImage: "info.circle").labelStyle(.tight).font(.dsCaption).foregroundStyle(.tertiary)
             }
             // Credits are shown, never weighed: spending past a plan limit is a
             // money decision, so they stay out of the pace pick entirely.
-            if let credits = sub.credits, let text = credits.text, !text.isEmpty {
+            if let facts = sub.facts {
+                let short = facts.filter { $0.items.isEmpty && $0.rows.isEmpty }
+                ForEach(facts.filter { !$0.items.isEmpty || !$0.rows.isEmpty }, id: \.title) { FactRow(fact: $0) }
+                if !short.isEmpty {
+                    HStack(spacing: 16) { ForEach(short, id: \.title) { FactRow(fact: $0) } }
+                }
+            } else if let credits = sub.credits, let text = credits.text, !text.isEmpty {
                 Label(text, systemImage: "creditcard")
                     .font(.dsCaption)
                     .foregroundStyle(credits.enabled ? .secondary : .tertiary)
@@ -482,7 +531,7 @@ struct PanelView: View {
             } tail: {
                 running(snap)
             }
-            .frame(maxHeight: 510)
+            .frame(maxHeight: 600)
             .padding(.top, 10)
             .scrollIndicators(.automatic)
         }

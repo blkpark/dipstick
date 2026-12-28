@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
     dip.set_setting(db, 'main', 'Codex Pro')
     assert dip.pick_launch(db, [row])[0] != 'OpenCode'
     rendered = dip.render_html(db, [row], collections.Counter())
-    assert 'OpenRouter' in rendered and 'key spending limit unset' in rendered
+    assert 'OpenRouter' in rendered and 'this key has no spending limit' in rendered
     assert 'set-main' not in rendered
     healthy = {'sub': 'Codex Pro', 'account': 'fixture', 'pool': None, 'note': '',
                'windows': [{'name': 'week', 'remaining': 100, 'minutes': 10080,

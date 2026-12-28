@@ -837,6 +837,81 @@ def credit_text(cv):
     return line
 
 
+RESET_TITLES = {"Full reset": ("전체 리셋", "Full reset")}
+
+
+def reset_credits(body):
+    """Resets this account holds and has not used: [{title, about, expires}], or None.
+
+    The count and the dates are part of the usage reading. Using one is a
+    decision for a person; dipstick has no code that could.
+    """
+    c = body.get("rateLimitResetCredits")
+    if not isinstance(c, dict):
+        return None
+    held, gone = [], 0
+    for r in c.get("credits") or []:
+        exp = r.get("expiresAt")
+        exp = datetime.datetime.fromtimestamp(exp) if exp else None
+        # An old reading still lists the ones that have run out since.
+        if exp and exp <= now:
+            gone += 1
+        elif r.get("status") == "available":
+            title = r.get("title") or ""
+            held.append({"title": L(*RESET_TITLES[title]) if title in RESET_TITLES else title or L("리셋", "Reset"),
+                         "about": r.get("description") or "", "expires": exp})
+    held.sort(key=lambda r: r["expires"] or datetime.datetime.max)
+    # The server may list fewer than it counts.
+    more = max(0, int(c.get("availableCount") or 0) - gone - len(held))
+    return held + [{"title": L("리셋", "Reset"), "about": "", "expires": None, "unlisted": True}] * more
+
+
+def amount(v, unit=None):
+    if v is None:
+        return "?"
+    text = "0" if not v else "{:,.0f}".format(v) if abs(v) >= 100 else "{:,.2f}".format(v)
+    return "$" + text if unit == "USD" else text if unit in (None, "credits") else text + " " + unit
+
+
+def fact(icon_name, title, value="", items=(), rows=(), about=""):
+    return {"icon": icon_name, "title": title, "value": value, "about": about,
+            "items": [{"label": k, "value": v} for k, v in items], "rows": list(rows)}
+
+
+def facts(db, sub, group):
+    """What else is worth knowing about a subscription, as short labelled figures."""
+    out = []
+    resets = next((r["resets_held"] for r in group if r.get("resets_held") is not None), None)
+    if resets is not None:
+        rows = []
+        for r in resets:
+            exp = r["expires"]
+            left = (exp - now).total_seconds() if exp else None
+            rows.append({"title": r["title"], "about": r["about"],
+                         "when": "" if r.get("unlisted") else L("만료 없음", "never expires") if left is None
+                         else L("{} 만료", "expires {}").format(fmt_left(left)),
+                         "soon": left is not None and left < 3 * 86400})
+        out.append(fact("reset", L("리셋권", "Resets"),
+                        L(f"{len(resets)}장", str(len(resets))) if resets else L("없음", "none"), rows=rows,
+                        about=L("한도를 다시 채우는 권리. dipstick은 보여주기만 하고 쓰지 않음",
+                                "Each refills your limits once. dipstick only shows them and never uses one")))
+    cv = credit_view(db, sub, next((r["credit"] for r in group if r.get("credit")), None))
+    if cv:
+        prepaid = cv["unit"] in (None, "credits")
+        title = cv.get("title") or (L("크레딧", "Credits") if prepaid else L("추가 사용", "Extra usage"))
+        if not cv["enabled"]:
+            out.append(fact("card", title, L("없음", "none") if prepaid else L("꺼짐", "off")))
+        else:
+            since = cv.get("weekSince") or cv.get("todaySince")
+            items = [(L("오늘", "today"), amount(cv["today"], cv["unit"])),
+                     (L("이번 주", "this week"), amount(cv["week"], cv["unit"]))]
+            if cv["remaining"] is not None:
+                items.insert(0, (L("남음", "left"), amount(cv["remaining"], cv["unit"])))
+            out.append(fact("card", title, items=items, about=cv.get("about") or (
+                L("%s부터 기록", "recorded since %s") % since[5:16].replace("T", " ") if since else "")))
+    return out + [f for r in group for f in r.get("facts") or []]
+
+
 def record_samples(db, rows):
     record_credits(db, rows)
     rename_samples(db)
@@ -1167,6 +1242,10 @@ def codex_live_rows(db, live_total):
                 row["credit"] = {"kind": "balance", "value": bal, "remaining": bal,
                                  "unit": "credits",
                                  "enabled": bool(cr.get("hasCredits") or cr.get("unlimited"))}
+            if lid == "codex":
+                row["resets_held"] = reset_credits(body)
+            if stale < 1:
+                row["brief"] = ""       # current: nothing to remark on
             rows.append(row)
         if plan:
             covered.add(plan)
@@ -1710,10 +1789,11 @@ def claude_install_rows(db, config_dir, services, quiet=False):
                   "enabled": bool(spend.get("enabled")),
                   "remaining": bal if bal is not None else (
                       (limit - used) if limit is not None and used is not None else None)}
+    brief = note if problem or not body or (age or 0) >= 600 else ""      # minutes old is current
     if login["daysLeft"] is not None:
         note = (note + " · " if note else "") + L("로그인 %d일 뒤 만료" % login["daysLeft"],
                                                  "login expires in %dd" % login["daysLeft"])
-    return [dict(base, windows=wins, note=note, credit=credit, login=login, problem=problem)]
+    return [dict(base, windows=wins, note=note, brief=brief, credit=credit, login=login, problem=problem)]
 
 
 def agy_bin():
@@ -1936,7 +2016,8 @@ def opencode_rows(db):
     log_path = os.path.join(OPENCODE_DIR, "opencode.db")
     if not os.path.exists(auth_path) and not os.path.exists(log_path):
         return []
-    notes, credit = [], None
+    # `plain` repeats what the labelled figures already say; only text output needs it.
+    notes, plain, extra, credit = [], [], [], None
     try:
         with open(auth_path) as fh:
             auth = json.load(fh)
@@ -1981,7 +2062,10 @@ def opencode_rows(db):
             if credit["remaining"] is None:
                 credit["text"] += L(" · 키 잔여 한도 미설정", " · key spending limit unset")
             credit["text"] += L(" (USD · UTC 기준)", " (USD · UTC periods)")
-            notes.append(L("OpenRouter 무료 등급", "OpenRouter free tier") if body.get("is_free_tier")
+            credit["title"] = "OpenRouter"
+            credit["about"] = (L("날짜는 UTC 기준", "days are counted in UTC") if credit["remaining"] is not None
+                               else L("날짜는 UTC 기준 · 키에 정해 둔 한도 없음", "days are counted in UTC · this key has no spending limit"))
+            plain.append(L("OpenRouter 무료 등급", "OpenRouter free tier") if body.get("is_free_tier")
                          else L("OpenRouter 키 사용량", "OpenRouter key usage"))
     elif not notes:
         notes.append(L("OpenRouter 로그인 없음", "OpenRouter not connected"))
@@ -2014,7 +2098,10 @@ def opencode_rows(db):
                     week += total
                     if created >= day_ms:
                         today += total
-                notes.append(L(f"Zen 무료 토큰 · 오늘 {today:,} · 이번 주 {week:,} (로컬 기록)",
+                extra.append(fact("bars", L("Zen 무료 토큰", "Zen free tokens"),
+                                  items=[(L("오늘", "today"), human_tokens(today)), (L("이번 주", "this week"), human_tokens(week))],
+                                  about=L("이 컴퓨터에 남은 기록 기준", "from the logs on this machine")))
+                plain.append(L(f"Zen 무료 토큰 · 오늘 {today:,} · 이번 주 {week:,} (로컬 기록)",
                                f"Zen free tokens · today {today:,} · this week {week:,} (local logs)"))
             finally:
                 logs.close()
@@ -2023,7 +2110,8 @@ def opencode_rows(db):
     else:
         notes.append(L("Zen 사용 기록 없음", "no Zen usage logs"))
     return [{"sub": "OpenCode", "account": L("이 컴퓨터", "this machine"),
-             "pool": None, "windows": [], "note": " · ".join(notes), "credit": credit,
+             "pool": None, "windows": [], "note": " · ".join(notes + plain), "brief": " · ".join(notes),
+             "credit": credit, "facts": extra,
              "display_only": True}]
 
 
@@ -2399,6 +2487,11 @@ def render_text(db, rows, consumers):
         ctext = credit_text(credit_view(db, sub, next((r["credit"] for r in group if r.get("credit")), None)))
         if ctext:
             print(f"    {ctext}")
+        held = next((r["resets_held"] for r in group if r.get("resets_held")), None)
+        if held:
+            print("    " + L(f"리셋권 {len(held)}장", f"{len(held)} reset(s) held") + " · " + ", ".join(
+                r["title"] + (" (" + L("{} 만료", "expires {}").format(fmt_left((r["expires"] - now).total_seconds())) + ")"
+                              if r["expires"] else "") for r in held))
         print()
     print(L("[실행 중인 codex]", "[running codex]"))
     if not consumers:
@@ -2477,6 +2570,13 @@ h1{font-size:14px;font-weight:700;margin:0}
 .note svg,.pace svg,.rlabel svg,.mainbadge svg,.bindchip svg,.soonchip svg,.tok h3 svg,.mix svg{width:1.1em;height:1.1em;
  vertical-align:-.18em;margin-right:.3em}
 .note{font-size:11px;color:var(--dim);margin-top:8px}
+.fact{display:flex;flex-wrap:wrap;align-items:center;gap:3px 16px;margin-top:7px;font-size:12px}
+.fact .ft{display:flex;align-items:center;gap:5px;color:var(--dim);margin-right:auto}
+.fact svg{width:1.1em;height:1.1em}.fact b{font-weight:600;font-variant-numeric:tabular-nums}
+.fact i{font-style:normal;font-size:10px;color:var(--dim)}
+.fact .fi{display:flex;align-items:baseline;gap:5px}
+.fact .fr{flex-basis:100%;display:flex;justify-content:space-between;align-items:baseline;padding-left:1.5em}
+.fact .fr.soon i{color:var(--low,#e07a10);font-weight:600}
 .tok{margin-top:10px;padding-top:9px;border-top:1px solid var(--line)}
 .tok h3{margin:0 0 7px;font-size:10px;font-weight:700;letter-spacing:.06em;
  text-transform:uppercase;color:var(--dim)}
@@ -2872,11 +2972,14 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                     f'<div class="bar"><i style="width:{max(0, min(100, w["remaining"])):.0f}%"></i></div>'
                     f'<div class="status">{icon(state)}<span>'
                     f'{esc(pace_text(w) or why)}</span></div>{reset_row}{pace}</div>')
-            if r.get("note") and not problem:
-                p.append(f'<div class="note">{icon("info")}{esc(r["note"])}</div>')
-        credits = credit_view(db, sub, next((r["credit"] for r in group if r.get("credit")), None))
-        if credits:
-            p.append(f'<div class="note">{icon("card")}{esc(credit_text(credits))}</div>')
+            if r.get("brief", r.get("note")) and not problem:
+                p.append(f'<div class="note">{icon("info")}{esc(r.get("brief", r.get("note")))}</div>')
+        for f in facts(db, sub, group):
+            p.append(f'<div class="fact" title="{esc(f["about"])}"><span class="ft">{icon(f["icon"])}{esc(f["title"])}</span>'
+                     + (f'<b>{esc(f["value"])}</b>' if f["value"] else "")
+                     + "".join(f'<span class="fi"><i>{esc(i["label"])}</i><b>{esc(i["value"])}</b></span>' for i in f["items"])
+                     + "".join(f'<span class="fr{" soon" if r["soon"] else ""}" title="{esc(r["about"])}">{esc(r["title"])}<i>{esc(r["when"])}</i></span>'
+                               for r in f["rows"]) + "</div>")
         tv = token_view(db, sub, [w for r in group for w in r["windows"]])
         if tv:
             p.append(f'<div class="tok"><h3>{icon("bars")}{L("토큰 사용량 (이 컴퓨터 기록)", "Tokens (this machine)")}</h3>')
@@ -3242,6 +3345,9 @@ def main(argv):
                           "binds": w is binding_window([w2 for r2 in g for w2 in r2["windows"]])}
                          for r in g for w in r["windows"]],
                      "note": next((r["note"] for r in g if r.get("note")), ""),
+                     # What the panel shows: the note without what `facts` already says.
+                     "brief": next((n for n in (r.get("brief", r.get("note")) for r in g) if n), ""),
+                     "facts": facts(db, sub, g),
                      "login": next((r["login"] for r in g if r.get("login")), None),
                      "problem": next((r["problem"] for r in g if r.get("problem")), None),
                      "credits": credit_view(db, sub, next((r["credit"] for r in g if r.get("credit")), None))}

@@ -328,7 +328,7 @@ credit balance, Claude's pay-as-you-go *extra usage*. Each card shows what is
 left, what was spent today and what was spent this week (from Monday):
 
 ```
-credits left 61,288 · today 0.00 · this week 0.00
+Credits        left 61,288   today 0   this week 0
 ```
 
 Neither vendor reports spending per day, so it is derived: the balance (Codex)
@@ -341,6 +341,13 @@ decision, so they stay out of the pace pick and out of `can_i_start`; the MCP
 `quota_status` carries them for display. Nothing is ever consumed — the Codex
 server exposes a reset-credit consumer beside the reading, and dipstick does
 not call it.
+
+## Resets
+
+A Codex card also lists the usage-limit resets the account holds: how many, what
+kind, and when each runs out, in orange for the last three days. They come with the
+usage reading. dipstick only shows them; using one is up to you, in Codex under
+`/usage`. Claude's reading carries no such list, so its card has none.
 
 ## Tokens
 

@@ -45,6 +45,17 @@ struct Subscription: Decodable {
     let login: Login?
     /// Why the figures are not current, when they are not.
     let problem: String?
+    let brief: String?          // `note` without what `facts` says; nil from an older CLI
+    let facts: [Fact]?
+}
+
+/// Resets held, credits, free tokens: a title with a value, figures or rows.
+struct Fact: Decodable {
+    struct Item: Decodable { let label: String, value: String }
+    struct Row: Decodable { let title: String, about: String, when: String, soon: Bool }
+    let icon: String, title: String, value: String, about: String
+    let items: [Item]
+    let rows: [Row]
 }
 
 /// Sign-in state. `needed` means the figures are frozen until someone signs in.
@@ -752,7 +763,7 @@ extension AppDelegate {
                                     isMain: s.isMain, codexActive: s.codexActive,
                                     selectable: s.selectable,
                                     reserve: s.reserve, windows: s.windows, note: s.note,
-                                    credits: s.credits, login: s.login, problem: s.problem)
+                                    credits: s.credits, login: s.login, problem: s.problem, brief: s.brief, facts: s.facts)
             },
             runningCodex: raw.runningCodex, mainMode: raw.mainMode,
             barWindow: raw.barWindow, nextLaunch: raw.nextLaunch, strings: raw.strings, lang: raw.lang, langSetting: raw.langSetting)
