@@ -228,6 +228,10 @@ what order; CPU, RAM, SSD and NET start on.
 | GMEM | memory the GPU is using against the ceiling macOS recommends, and what is left of RAM |
 | GPU, BAT | use and temperature; charge, health and cycles |
 
+- Changes show themselves. A quota that moved turns blue in the menu bar for a few
+  seconds, with the difference beside it; the panel marks how far each one moved since
+  you last looked. A gauge blinks when it turns yellow or red, at most once a minute.
+  With Reduce Motion on, nothing moves or blinks.
 - Disk space counts what is free now. Finder and some monitors add what macOS
   could purge, so they show more.
 - Apple silicon has no separate video memory. GMEM is the share of RAM the GPU

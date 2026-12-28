@@ -401,7 +401,7 @@ func renderSystem(_ m: Metric, _ r: SystemReading, appearance: NSAppearance?) ->
 
 /// The gauges side by side in one strip, and where each one sits. One
 /// item, not one per gauge: macOS lets other apps' icons in between items.
-func renderSystemStrip(_ metrics: [Metric], _ r: SystemReading, appearance: NSAppearance?) -> (NSImage, [(Metric, NSRect)]) {
+func renderSystemStrip(_ metrics: [Metric], _ r: SystemReading, appearance: NSAppearance?, glow: [Metric: CGFloat] = [:]) -> (NSImage, [(Metric, NSRect)]) {
     let parts = metrics.map { ($0, renderSystem($0, r, appearance: appearance)) }
     let pad: CGFloat = 4, gap: CGFloat = 9, height: CGFloat = 22
     var x = pad, spots: [(Metric, NSRect)] = []
@@ -414,6 +414,11 @@ func renderSystemStrip(_ metrics: [Metric], _ r: SystemReading, appearance: NSAp
         for ((m, image), spot) in zip(parts, spots) {
             if let plate = alarmPlate(systemLevel(m, r)) {
                 plate.setFill()
+                NSBezierPath(roundedRect: spot.1.insetBy(dx: -4, dy: 1), xRadius: 4, yRadius: 4).fill()
+            }
+            if let g = glow[m], g > 0 {
+                let full = alarmPlate(systemLevel(m, r)) != nil
+                (full ? NSColor.white : colour(for: systemLevel(m, r))).withAlphaComponent(g * 0.55).setFill()
                 NSBezierPath(roundedRect: spot.1.insetBy(dx: -4, dy: 1), xRadius: 4, yRadius: 4).fill()
             }
             image.draw(in: spot.1)
@@ -485,8 +490,36 @@ final class SystemItems: NSObject, NSPopoverDelegate {
         }
     }
 
+    private var levels: [Metric: Int] = [:]
+    private var pulses: [Metric: Date] = [:]
+    private var pulseTimer: Timer?
+
+    /// A gauge that has just turned yellow or red blinks twice. Its figure moves
+    /// every other second, so the figure alone is nothing to blink about.
+    private func noteLevels() {
+        guard !Moved.still else { return }
+        let rank = ["GO": 0, "TIGHT": 1, "LOW": 2, "FULL": 3, "BLOCKED": 3]
+        for m in ordered {
+            let now = rank[systemLevel(m, monitor.now)] ?? 0
+            defer { levels[m] = now }
+            // One that hovers at the line says so once a minute.
+            if let before = levels[m], now > before, pulses[m].map({ -$0.timeIntervalSinceNow > 60 }) ?? true { pulses[m] = Date() }
+        }
+        guard pulseTimer == nil, pulses.values.contains(where: { -$0.timeIntervalSinceNow < 1.6 }) else { return }
+        pulseTimer = .scheduledTimer(withTimeInterval: 1.0 / 24, repeats: true) { [weak self] timer in
+            guard let self, let button = self.item?.button else { return timer.invalidate() }
+            let glow = self.pulses.compactMapValues { at -> CGFloat? in
+                let t = -at.timeIntervalSinceNow
+                return t < 1.6 ? CGFloat((1 - cos(t / 0.8 * 2 * .pi)) / 2) : nil
+            }
+            button.image = renderSystemStrip(self.ordered, self.monitor.now, appearance: button.effectiveAppearance, glow: glow).0
+            if glow.isEmpty { timer.invalidate(); self.pulseTimer = nil }
+        }
+    }
+
     private func paint() {
         guard let button = item?.button else { return }
+        noteLevels()
         let texts = ordered.map { [$0.label] + systemText($0, monitor.now) }
         let now = texts.flatMap { $0 } + [button.effectiveAppearance.name.rawValue]
         guard drawn != now else { return }

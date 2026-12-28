@@ -3260,6 +3260,7 @@ def main(argv):
                     "refresh": L("새로고침", "Refresh"),
                     "quit": L("종료", "Quit"),
                     "binds": L("먼저 끝남", "ends first"),
+                    "sinceSeen": L("마지막으로 봤을 때와의 차이", "since you last looked"),
                     "recovering": L("회복 임박", "recovering"),
                     "running": L("codex {n}개 실행 중", "{n} codex processes running"),
                     "updated": L("갱신 {t}", "updated {t}"),

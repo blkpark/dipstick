@@ -257,8 +257,10 @@ struct SystemPanel: View {
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(level == "TIGHT" ? Color.yellow : Color(nsColor: alarmPlate(level) ?? .systemRed),
                                     in: RoundedRectangle(cornerRadius: 4))
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }
+            .animation(still ? nil : .spring(response: 0.35, dampingFraction: 0.65), value: level)
             Level(parts: parts).animation(still ? nil : .easeOut(duration: 0.3), value: parts.map(\.0))
             HStack(alignment: .top, spacing: 0) { facts() }
         }

@@ -40,6 +40,7 @@ func stateColor(_ state: String) -> Color {
 struct Fill: View {
     let percent: Double
     let tint: Color
+    var from: Double? = nil         // where it stood before; what is gone stays faintly visible
     @State private var shown = BarPrefs.fixed
     @Environment(\.accessibilityReduceMotion) private var still
 
@@ -47,13 +48,71 @@ struct Fill: View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.18))
+                if let from, from > percent {
+                    Capsule().fill(tint.opacity(0.35)).frame(width: width(from, g)).transition(.opacity)
+                }
                 Capsule().fill(tint.gradient)
-                    .frame(width: shown || still ? max(percent > 0 ? 8 : 0, g.size.width * min(100, percent) / 100) : 0)
+                    .frame(width: shown || still ? width(percent, g) : from.map { width($0, g) } ?? 0)
             }
             .animation(still ? nil : .spring(response: 0.55, dampingFraction: 0.9), value: percent)
         }
         .onAppear { withAnimation(still ? nil : .spring(response: 0.6, dampingFraction: 0.88)) { shown = true } }
         .accessibilityHidden(true)
+    }
+
+    private func width(_ p: Double, _ g: GeometryProxy) -> CGFloat { max(p > 0 ? 8 : 0, g.size.width * min(100, p) / 100) }
+}
+
+/// What each window read when it was last on screen, and so what has changed.
+/// Kept outside the rows: SwiftUI may build those anew at any time.
+final class Changes: ObservableObject {
+    static let shared = Changes()
+    @Published private(set) var from: [String: Double] = [:]
+    private var seen: [String: Double] = [:]
+    private var over: Timer?
+
+    static func key(_ sub: Subscription, _ w: Window) -> String { [sub.key, w.pool ?? "", w.name].joined(separator: "|") }
+
+    /// The panel shows these now. A second change adds to a difference still up.
+    func look(_ subs: [Subscription]) {
+        var next = from, new = false
+        for sub in subs {
+            for w in sub.windows {
+                let key = Self.key(sub, w)
+                if let before = seen[key], before.rounded() != w.remaining.rounded() {
+                    next[key] = next[key] ?? before
+                    new = true
+                }
+                seen[key] = w.remaining
+            }
+        }
+        guard new else { return }
+        set(next, .spring(response: 0.35, dampingFraction: 0.7))
+        over?.invalidate()
+        over = .scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in self?.set([:], .easeOut(duration: 0.6)) }
+    }
+
+    func forget() { over?.invalidate(); from = [:] }
+
+    private func set(_ v: [String: Double], _ how: Animation) {
+        withAnimation(Moved.still ? nil : how) { from = v }
+    }
+}
+
+/// "▼ 3%p" beside a figure: how far it moved since it was last looked at.
+struct Difference: View {
+    let points: Int
+    let help: String
+
+    var body: some View {
+        Label("\(abs(points))%p", systemImage: points < 0 ? "arrow.down" : "arrow.up").labelStyle(.tight)
+            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 1.5)
+            .background(points < 0 ? Color.blue : Color.green, in: Capsule())
+            .fixedSize()
+            .padding(.vertical, -3)     // never makes its row taller
+            .help(help)
     }
 }
 
@@ -153,10 +212,17 @@ struct VendorBadge: View {
 /// purpose -- the system panels count what is used, on notches, and the two
 /// must not be mistaken for each other.
 struct WindowRow: View {
+    let key: String
     let window: Window
     let lead: Bool              // the main subscription's deciding window
     let flag: Bool              // worth saying which of several runs out first
     let strings: [String: String]
+    @ObservedObject private var changes = Changes.shared
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    private var from: Double? { changes.from[key] }
+    private var now: Int { Int(window.remaining.rounded()) }
+    private var points: Int { from.map { now - Int($0.rounded()) } ?? 0 }
 
     private var tint: Color { stateColor(window.state) }
     private var alarming: Bool { ["LOW", "BLOCKED"].contains(window.state) }
@@ -179,15 +245,19 @@ struct WindowRow: View {
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
                 Spacer(minLength: 6)
-                Text("\(Int(window.remaining.rounded()))%")
+                if points != 0 {
+                    Difference(points: points, help: strings["sinceSeen"] ?? "since you last looked")
+                        .transition(.scale(scale: 0.5).combined(with: .opacity))
+                }
+                Text("\(now)%")
                     .font(.system(size: lead ? 22 : 15, weight: .semibold).monospacedDigit())
                     .foregroundStyle(alarming ? tint : Color.primary)
                     .contentTransition(.numericText())
-                    .animation(.easeOut(duration: 0.35), value: Int(window.remaining.rounded()))
+                    .animation(still ? nil : .easeOut(duration: 0.35), value: now)
                     .fixedSize()
                 Text(strings["left"] ?? "left").font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            Fill(percent: window.remaining, tint: tint).frame(height: lead ? 10 : 8)
+            Fill(percent: window.remaining, tint: tint, from: points == 0 ? nil : from).frame(height: lead ? 10 : 8)
             if let out = window.runsOut {
                 Label(out, systemImage: "hourglass").labelStyle(.tight).font(.system(size: 10)).foregroundStyle(alarming ? tint : Color.secondary)
             }
@@ -236,7 +306,7 @@ struct SubscriptionBlock: View {
                         .foregroundStyle(.secondary)
                         .padding(.top, i == 0 ? 0 : 2)
                 }
-                WindowRow(window: win, lead: sub.isMain && win.binds, flag: sub.windows.count > 1, strings: strings)
+                WindowRow(key: Changes.key(sub, win), window: win, lead: sub.isMain && win.binds, flag: sub.windows.count > 1, strings: strings)
                     .opacity(sub.problem == nil ? 1 : 0.5)     // old figures step back
             }
             if let reserve = sub.reserve, reserve.state != "GO" {

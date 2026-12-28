@@ -169,12 +169,38 @@ func spanLabel(_ minutes: Double?) -> String {
     return m == 10080 ? "1w" : m >= 1440 ? "\(Int(m / 1440))d" : "\(Int(m / 60))h"
 }
 
+/// A figure that has just changed: the number runs to its new value on a blue
+/// plate, with the difference where its window's name was. Then all of it fades.
+struct Moved {
+    let from: Int, to: Int
+    let start: Date
+    static let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    static let run = 0.7, hold = 3.5, end = 4.2
+
+    var age: Double { Date().timeIntervalSince(start) }
+    /// Nothing moves while the plate just stands there.
+    var idle: Bool { age > Self.run + 0.1 && age < Self.hold }
+    var glow: CGFloat {
+        if age >= Self.end { return 0 }
+        if Self.still { return 1 }
+        return CGFloat(min(1, age / 0.15, max(0, (Self.end - age) / (Self.end - Self.hold))))
+    }
+    var value: Int {
+        if Self.still { return to }
+        let t = min(1, age / Self.run)
+        return from + Int((Double(to - from) * (1 - pow(1 - t, 3))).rounded())
+    }
+    var difference: String { (to < from ? "−" : "+") + String(abs(to - from)) }
+}
+
+func barKey(_ lane: Lane, _ w: Window) -> String { lane.id + "|" + w.name }
+
 /// Per subscription its logo, then per quota two lines: the plan with a dot for
 /// its state, and what is left of each window shown. The figures stay white or
 /// black, because the wallpaper shows through the bar and coloured text drowns
 /// in it; the one window that is short gets a filled plate instead.
 func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginText: String,
-                  appearance: NSAppearance?) -> NSImage {
+                  appearance: NSAppearance?, moved: [String: Moved] = [:]) -> NSImage {
     let nameFont = NSFont.systemFont(ofSize: 8.5, weight: .medium)
     let unitFont = NSFont.systemFont(ofSize: 8.5, weight: .medium)
     let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
@@ -185,7 +211,7 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
     let height: CGFloat = 22, logoSize: CGFloat = 15, dot: CGFloat = 7.5, warnGap: CGFloat = 12, figureGap: CGFloat = 6
     let valueY = 2 - abs(valueFont.descender)
 
-    struct Figure { let unit, value: NSAttributedString; let state: String; let width: CGFloat }
+    struct Figure { let unit, value: NSAttributedString; let state: String; let width: CGFloat; var moved: Moved? = nil }
     struct Column { let title: NSAttributedString; let state: String; let old: Bool; let pin: NSImage?; let figures: [Figure]; let width: CGFloat }
 
     func figure(_ unit: String, _ value: String, _ state: String, old: Bool = false) -> Figure {
@@ -209,7 +235,11 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
         let old = signIn || sub.problem != nil || lane.windows.contains { $0.state == "STALE" }
         let figures = signIn ? [figure("", loginText, "LOW")]
             : lane.windows.isEmpty ? [figure("", "–", "STALE", old: true)]
-            : lane.windows.map { figure(spanLabel($0.minutes), "\(Int($0.remaining.rounded()))%", old ? "STALE" : $0.state, old: old) }
+            : lane.windows.map { w in
+                var f = figure(spanLabel(w.minutes), "\(Int(w.remaining.rounded()))%", old ? "STALE" : w.state, old: old)
+                if let m = moved[barKey(lane, w)], m.glow > 0 { f.moved = m }
+                return f
+            }
         let top = (old ? warnGap : dot) + title.size().width + (pin.map { $0.size.width + 3 } ?? 0)
         let bottom = figures.reduce(0) { $0 + $1.width } + figureGap * CGFloat(max(0, figures.count - 1))
         let column = Column(title: title, state: signIn ? "LOW" : lane.state, old: old, pin: pin, figures: figures, width: ceil(max(top, bottom)))
@@ -271,6 +301,21 @@ func renderStatus(_ subs: [Subscription], pinned: Bool, prefer: String?, loginTe
                         NSBezierPath(roundedRect: NSRect(x: fx - 2.5, y: 0.5, width: f.width + 5, height: 12), xRadius: 3, yRadius: 3).fill()
                     }
                     var vx = fx
+                    if let m = f.moved {
+                        // Laid out for the final figure, so that nothing beside it shifts.
+                        let ink: NSColor = m.glow > 0.4 || alarmPlate(f.state) != nil ? .white : .labelColor
+                        let right = fx + f.width
+                        let v = NSAttributedString(string: "\(m.value)%", attributes: [.font: valueFont, .foregroundColor: ink])
+                        let d = NSAttributedString(string: m.glow > 0.4 ? m.difference : f.unit.string,
+                                                   attributes: [.font: unitFont, .foregroundColor: ink])
+                        let left = min(fx, right - v.size().width - 2 - d.size().width)
+                        NSColor.systemBlue.withAlphaComponent(m.glow).setFill()
+                        NSBezierPath(roundedRect: NSRect(x: left - 2.5, y: 0.5, width: right - left + 5, height: 12), xRadius: 3, yRadius: 3).fill()
+                        d.draw(at: NSPoint(x: left, y: 2 - abs(unitFont.descender)))
+                        v.draw(at: NSPoint(x: right - v.size().width, y: valueY))
+                        fx += f.width + figureGap
+                        continue
+                    }
                     if f.unit.length > 0 {
                         f.unit.draw(at: NSPoint(x: fx, y: 2 - abs(unitFont.descender)))
                         vx += f.unit.size().width + 2
@@ -618,6 +663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if settings?.isVisible == true { repaintSettings() }
         guard popover.isShown, let panel = popover.contentViewController?.view as? PanelHost<PanelView> else { return }
+        if let snapshot { Changes.shared.look(snapshot.subscriptions) }
         panel.rootView = panelView()
         popover.contentSize = panel.fittingSize
     }
@@ -627,6 +673,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func orderedSubs(_ snap: Snapshot) -> [Subscription] {
         inVendorOrder(snap.subscriptions).filter { !$0.windows.isEmpty || $0.problem != nil }
     }
+
+    private var figures: [String: Int] = [:]        // as last shown in the bar
+    private var moved: [String: Moved] = [:]
+    private var movedTimer: Timer?
 
     private func updateTitle() {
         guard let button = item.button else { return }
@@ -641,11 +691,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let bar = snap.barWindow
         let ordered = orderedSubs(snap)
+        noteChanges(ordered, prefer: bar)
         button.title = ""
         button.image = renderStatus(ordered, pinned: snap.mainMode == "pinned",
                                     prefer: bar, loginText: snap.strings["loginShort"] ?? "sign in",
-                                    appearance: button.effectiveAppearance)
+                                    appearance: button.effectiveAppearance, moved: moved)
         button.toolTip = nil      // the click panel carries the detail; see above
+    }
+
+    private func noteChanges(_ subs: [Subscription], prefer: String?) {
+        var now: [String: Int] = [:]
+        for (_, lane) in barLanes(subs, prefer: prefer) {
+            for w in lane.windows { now[barKey(lane, w)] = Int(w.remaining.rounded()) }
+        }
+        for (key, to) in now {
+            if let from = figures[key], from != to { moved[key] = Moved(from: from, to: to, start: Date()) }
+        }
+        figures.merge(now) { $1 }
+        guard !moved.isEmpty, movedTimer == nil else { return }
+        // Some twenty redraws in all, and only when a figure has changed.
+        movedTimer = .scheduledTimer(withTimeInterval: 1.0 / 24, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            if !self.moved.isEmpty, self.moved.values.allSatisfy(\.idle) { return }
+            self.moved = self.moved.filter { $0.value.age < Moved.end }
+            if self.moved.isEmpty { timer.invalidate(); self.movedTimer = nil }
+            self.updateTitle()
+        }
     }
 
     // MARK: menu actions
@@ -929,6 +1000,7 @@ extension AppDelegate {
         guard let button = item.button, let place = button.window?.frame, let view = hook.contentView else { return }
         popover.contentViewController = {
             let controller = NSViewController()
+            if let snapshot { Changes.shared.look(snapshot.subscriptions) }
             controller.view = makePanel()
             return controller
         }()
@@ -945,6 +1017,7 @@ extension AppDelegate {
     func popoverDidClose(_ note: Notification) {
         closedAt = Date()
         hook.orderOut(nil)
+        Changes.shared.forget()
     }
 }
 
