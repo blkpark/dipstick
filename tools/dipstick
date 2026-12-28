@@ -2866,7 +2866,7 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                     f'<div class="win" data-s="{state}">'
                     f'<div class="win-head"><span class="win-name">{esc(shown_name(w["name"]))}'
                     + (f'<span class="soonchip">{icon("reset")}{L("회복 임박", "recovering")}</span>' if soon
-                       else f'<span class="bindchip">{icon("flag")}{L("먼저 끝남", "ends first")}</span>'
+                       else f'<span class="bindchip" role="img" title="{L("먼저 끝남", "ends first")}" aria-label="{L("먼저 끝남", "ends first")}">{icon("flag")}</span>'
                        if w is bind and state != "GO" else '') +
                     f'</span><span class="pct">{w["remaining"]:.0f}%</span></div>'
                     f'<div class="bar"><i style="width:{max(0, min(100, w["remaining"])):.0f}%"></i></div>'

@@ -36,7 +36,6 @@ func stateColor(_ state: String) -> Color {
 
 // MARK: - Pieces
 
-/// Quiet uppercase rule between groups, as in the system's own panels.
 /// Grows from empty when the panel opens and glides to each new reading.
 struct Fill: View {
     let percent: Double
@@ -110,16 +109,9 @@ struct IconButton: View {
 struct SectionHeader: View {
     let title: String
     var body: some View {
-        HStack(spacing: 8) {
-            Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
-            Text(title.uppercased())
-                .font(.dsSection)
-                .foregroundStyle(.secondary)
-                .fixedSize()
-            Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
-        }
-        .padding(.top, 10)
-        .padding(.bottom, 6)
+        Label(title, systemImage: "play.circle").labelStyle(.tight)
+            .font(.dsSection).foregroundStyle(.secondary)
+            .padding(.top, 10).padding(.bottom, 4)
     }
 }
 
@@ -174,12 +166,10 @@ struct WindowRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(window.name).font(.system(size: 11.5, weight: .medium)).fixedSize()
                 if flag && window.binds {
-                    Label(strings["binds"] ?? "binds", systemImage: "flag.checkered").labelStyle(.tight)
-                        .font(.system(size: 8.5, weight: .semibold))
+                    Image(systemName: "flag.checkered").font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Color.secondary.opacity(0.16), in: Capsule())
+                        .help(strings["binds"] ?? "ends first")
+                        .accessibilityLabel(strings["binds"] ?? "ends first")
                 }
                 if !window.resetsIn.isEmpty {
                     Label(window.resetsIn, systemImage: "clock.arrow.circlepath").labelStyle(.tight)

@@ -48,10 +48,19 @@ final class SystemReader {
     private var link: (at: TimeInterval, sent: Double, received: Double)?
     private var capacity: (at: TimeInterval, free: Double, total: Double)?
 
-    /// Reads only what is on show: `want` is the items in the bar, `open` the
-    /// panel being looked at. Registry reads cost the most, so they go first.
+    /// What gets read: the items in the bar, and everything while a panel is
+    /// open, whose tabs lead to all of them.
+    static func covers(_ want: Set<Metric>, open: Metric?) -> Set<Metric> {
+        open == nil ? want : Set(Metric.allCases)
+    }
+
+    /// Reads only what is on show. Registry reads cost the most, so they go first.
     func read(_ want: Set<Metric>, open: Metric?) -> SystemReading {
-        let want = open.map { want.union([$0]) } ?? want
+        let want = Self.covers(want, open: open)
+        // Counters left from an earlier look would average over the time between.
+        if !want.contains(.cpu) { ticks = nil }
+        if !want.contains(.ssd) { io = nil }
+        if !want.contains(.net) { link = nil }
         var r = SystemReading()
         let t = ProcessInfo.processInfo.systemUptime
         if want.contains(.cpu) { readCPU(&r, cores: open == .cpu) }
@@ -230,6 +239,12 @@ final class SystemReader {
         }
         return any ? (tx, rx) : nil
     }
+
+    static let hasBattery: Bool = {
+        var r = SystemReading()
+        SystemReader().readBattery(&r, detail: false)
+        return r.battery != nil
+    }()
 
     private func readBattery(_ r: inout SystemReading, detail: Bool) {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),

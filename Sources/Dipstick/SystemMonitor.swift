@@ -90,7 +90,10 @@ final class SystemMonitor: ObservableObject {
             guard watching != oldValue else { return }
             top = []; previous = [:]; temperature = nil
             guard let m = watching else { return }
-            if m == .net { link = Link.current(); lookUpAddress() }
+            if m == .net {
+                link = Link.current(); lookUpAddress()
+                if !pinging { pings = []; ping() }     // an old record would have holes in it
+            }
             sample()
             loadDetail()
         }
@@ -118,30 +121,34 @@ final class SystemMonitor: ObservableObject {
 
     func stop() { timer?.invalidate(); timer = nil }
 
+    private func ping() {
+        pinger.ping { [weak self] ms in
+            guard let self else { return }
+            self.pings.append(ms)
+            if self.pings.count > Self.cells { self.pings.removeFirst() }
+        }
+    }
+
     /// Off the main thread: on a loaded machine the registry can take its time,
     /// and the menu bar must not wait for it.
     private func sample() {
         beat += 1
-        if pinging && beat % 10 == 1 {
-            pinger.ping { [weak self] ms in
-                guard let self else { return }
-                self.pings.append(ms)
-                if self.pings.count > Self.cells { self.pings.removeFirst() }
-            }
-        }
+        if (pinging || watching == .net) && beat % 10 == 1 { ping() }
         guard !sampling else { return }
         sampling = true
         let want = wanted, open = watching
         work.async { [weak self] in
             guard let self else { return }
             let r = self.reader.read(want, open: open)
-            DispatchQueue.main.async { self.sampling = false; self.take(r) }
+            DispatchQueue.main.async { self.sampling = false; self.take(r, SystemReader.covers(want, open: open)) }
         }
         if watching != nil { loadDetail() }
     }
 
-    private func take(_ r: SystemReading) {
+    private func take(_ r: SystemReading, _ read: Set<Metric>) {
         for m in Metric.allCases {
+            // Not read is not zero, and a graph with holes would lie about time.
+            guard read.contains(m) else { history[m] = nil; continue }
             let v: Rates?
             switch m {
             case .cpu: v = r.cpu.map { _ in Rates(a: r.system, b: r.user) }
@@ -392,11 +399,11 @@ func renderSystem(_ m: Metric, _ r: SystemReading, appearance: NSAppearance?) ->
     return image
 }
 
-/// The gauges side by side in one outlined strip, and where each one sits. One
+/// The gauges side by side in one strip, and where each one sits. One
 /// item, not one per gauge: macOS lets other apps' icons in between items.
 func renderSystemStrip(_ metrics: [Metric], _ r: SystemReading, appearance: NSAppearance?) -> (NSImage, [(Metric, NSRect)]) {
     let parts = metrics.map { ($0, renderSystem($0, r, appearance: appearance)) }
-    let pad: CGFloat = 7, gap: CGFloat = 9, height: CGFloat = 22
+    let pad: CGFloat = 4, gap: CGFloat = 9, height: CGFloat = 22
     var x = pad, spots: [(Metric, NSRect)] = []
     for (m, image) in parts {
         spots.append((m, NSRect(x: x, y: 0, width: image.size.width, height: height)))
@@ -404,10 +411,6 @@ func renderSystemStrip(_ metrics: [Metric], _ r: SystemReading, appearance: NSAp
     }
     let strip = NSImage(size: NSSize(width: max(1, x - gap + pad), height: height))
     let paint = {
-        NSColor.labelColor.withAlphaComponent(0.35).setStroke()
-        let edge = NSBezierPath(roundedRect: NSRect(origin: .zero, size: strip.size).insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-        edge.lineWidth = 1
-        edge.stroke()
         for ((m, image), spot) in zip(parts, spots) {
             if let plate = alarmPlate(systemLevel(m, r)) {
                 plate.setFill()
@@ -446,10 +449,12 @@ final class SystemItems: NSObject, NSPopoverDelegate {
     }
     var arranged: [Metric] { BarPrefs.arranged(Metric.allCases, by: "systemOrder") { $0.rawValue } }
     private var ordered: [Metric] { arranged.filter(shown.contains) }
+    /// The panel leads everywhere, whatever the bar shows.
+    private var tabs: [Metric] { arranged.filter { $0 != .bat || SystemReader.hasBattery } }
 
     func apply() {
         let want = shown
-        if let m = monitor.watching, !want.contains(m) { popover.performClose(nil) }
+        if want.isEmpty { popover.performClose(nil) }
         if want.isEmpty, let old = item {
             NSStatusBar.system.removeStatusItem(old)
             item = nil
@@ -493,7 +498,7 @@ final class SystemItems: NSObject, NSPopoverDelegate {
     }
 
     func panel(_ m: Metric) -> NSView {
-        let hosting = NSHostingView(rootView: SystemPanel(monitor: monitor, metric: m, tabs: [.cpu, .gpu, .ram, .ssd]) { _ in })
+        let hosting = NSHostingView(rootView: SystemPanel(monitor: monitor, metric: m, tabs: tabs) { _ in })
         hosting.frame.size = hosting.fittingSize
         return hosting
     }
@@ -518,10 +523,12 @@ final class SystemItems: NSObject, NSPopoverDelegate {
     }
 
     private func open(_ m: Metric) {
-        guard let button = item?.button, let spot = spots.first(where: { $0.0 == m })?.1 else { return }
-        last = m
+        // A gauge that is not in the bar opens where the panel already is.
+        let home = shown.contains(m) ? m : last.flatMap { shown.contains($0) ? $0 : nil } ?? ordered.first
+        guard let button = item?.button, let spot = spots.first(where: { $0.0 == home })?.1 else { return }
+        last = home
         monitor.watching = m
-        let view = SystemPanel(monitor: monitor, metric: m, tabs: ordered) { [weak self] in self?.open($0) }
+        let view = SystemPanel(monitor: monitor, metric: m, tabs: tabs) { [weak self] in self?.open($0) }
         // A sliver at the button's edge, not the gauge itself: macOS reports every
         // press at the item's middle, and one inside the anchor only dismisses.
         let edge = button.isFlipped ? button.bounds.maxY - 1 : 0

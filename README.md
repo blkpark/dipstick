@@ -209,14 +209,14 @@ $(dipstick --main-cmd) "$(cat prompt.txt)"
 
 ## This Mac, too
 
-CPU, GPU, GPU memory, RAM, disk, network and battery sit together in one outlined
+CPU, GPU, GPU memory, RAM, disk, network and battery sit together in one
 strip in the menu bar, each with a level that fills with use: green, yellow from 80%,
 red from 95%. The quota has its own shaded plate, and counts what is *left*. A whole
 gauge or column turning orange or red means there is something to act on: a disk past
-90%, memory pressure, a low battery, a quota running short. A busy CPU or GPU only
-reddens its level. Click a gauge for its
+90%, memory pressure, a low battery, a quota running short, or a CPU, GPU or RAM
+at 95% or more. Click a gauge for its
 panel: history (5 minutes, 1 hour, 24 hours), details and the busiest processes;
-tabs switch between gauges. In [Settings](#settings), choose which gauges show and in
+tabs lead to every gauge, in the menu bar or not. In [Settings](#settings), choose which gauges show and in
 what order; CPU, RAM, SSD and NET start on.
 
 | | Panel shows |

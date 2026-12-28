@@ -1,6 +1,6 @@
 cask "dipstick" do
-  version "0.18.1"
-  sha256 "e8228d84cb770380579a24fe57586e64ac6ab396b9eddd73a722f828fa2c7390"
+  version "0.18.2"
+  sha256 "c9cd42f9820ba1fd63ed092430219a0decfa048d9667e743a2d36d73e8f562e1"
 
   url "https://github.com/blkpark/dipstick/releases/download/v#{version}/Dipstick-#{version}.dmg"
   name "Dipstick"
