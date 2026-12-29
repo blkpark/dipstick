@@ -378,6 +378,12 @@ CREATE TABLE IF NOT EXISTS samples(
   taken_at TEXT NOT NULL, sub TEXT NOT NULL, window TEXT NOT NULL,
   remaining REAL NOT NULL, resets_at TEXT);
 CREATE INDEX IF NOT EXISTS samples_sub_time ON samples(sub, taken_at);
+-- Refills found in the samples, kept longer than those. account is a hash, or
+-- NULL for what was found before accounts were told apart.
+CREATE TABLE IF NOT EXISTS resets(
+  at TEXT NOT NULL, sub TEXT NOT NULL, window TEXT NOT NULL, account TEXT,
+  before REAL NOT NULL, after REAL NOT NULL, due TEXT, kind TEXT NOT NULL,
+  PRIMARY KEY(sub, window, at));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- Credit series per subscription. kind=balance (Codex: drops as credits are
 -- spent, rises on a top-up) or used (Claude: month-to-date spend, back to zero
@@ -875,7 +881,7 @@ def amount(v, unit=None):
 
 def fact(icon_name, title, value="", items=(), rows=(), about=""):
     return {"icon": icon_name, "title": title, "value": value, "about": about,
-            "items": [{"label": k, "value": v} for k, v in items], "rows": list(rows)}
+            "items": [{"label": k, "value": v} for k, v in items], "rows": list(rows), "fold": False}
 
 
 def facts(db, sub, group):
@@ -909,7 +915,127 @@ def facts(db, sub, group):
                 items.insert(0, (L("남음", "left"), amount(cv["remaining"], cv["unit"])))
             out.append(fact("card", title, items=items, about=cv.get("about") or (
                 L("%s부터 기록", "recorded since %s") % since[5:16].replace("T", " ") if since else "")))
+    past = reset_history(db, sub, account_id(group[0].get("account")))
+    if past:
+        days = max(1, round((now - datetime.datetime.fromisoformat(past[-1]["at"])).total_seconds() / 86400))
+        out.append(dict(fact("history", L("최근 리셋", "Last reset"),
+                             short_when(past[0]["at"]) + (L(f" · {days}일간 {len(past)}회", f" · {len(past)} in {days}d") if len(past) > 1 else ""),
+                             rows=[reset_row(e) for e in past],
+                             about=L(f"최근 {days}일 동안 {len(past)}번", f"{len(past)} in the last {days} days")), fold=True))
     return out + [f for r in group for f in r.get("facts") or []]
+
+
+def account_id(account):
+    return hashlib.sha256(account.encode()).hexdigest()[:12] if account else None
+
+
+def find_resets(samples, held=(), switched=None):
+    """Refills in one window's [(taken_at, remaining, resets_at), ...], oldest first.
+
+    kind: "due" on schedule, "early" before it, "credit" early while a held reset
+    disappeared, "part" when the figure rose but the window neither filled nor
+    moved. No vendor says why it refilled early, so neither does this.
+
+    A rise counts only once the next reading agrees: a single odd answer from a
+    server is not a reset. `switched` is when another account took the name over;
+    a rise across that moment is a different meter, not a refill.
+    """
+    day = lambda t: datetime.datetime.fromisoformat(t)
+    found = []
+    for (t0, before, due), (t1, after, due1), (_, later, _) in zip(samples, samples[1:], samples[2:]):
+        moved = bool(due and due1) and (day(due1) - day(due)).total_seconds() > 3600
+        full = after >= 98
+        if after - before < (3 if full and moved else 10) or after - later > (after - before) / 2:
+            continue
+        if switched and t0 < switched <= t1:
+            continue
+        if due and day(t1) >= day(due) - datetime.timedelta(minutes=2):
+            kind = "due"
+        elif not full and not moved:
+            kind = "part"
+        else:
+            # The count is noted a moment apart from the figure.
+            near = [n for t, n in held if t <= t0][-1:] + [n for t, n in held if t0 < t <= t1]
+            kind = "credit" if len(near) > 1 and near[-1] < near[0] else "early"
+        found.append({"at": t1, "before": before, "after": after, "due": due, "kind": kind})
+    return found
+
+
+def record_resets(db, rows):
+    """File new refills. The first run goes through all the samples there are."""
+    stamp = now.isoformat(timespec="seconds")
+    for sub in {r["sub"] for r in rows}:
+        mine = [r for r in rows if r["sub"] == sub]
+        account = account_id(mine[0].get("account"))
+        known, _, switched = (get_setting(db, "account:" + sub) or "").partition("@")
+        if account and account != known:
+            switched = stamp if known else ""
+            set_setting(db, "account:" + sub, account + "@" + switched)
+        count = next((len(r["resets_held"]) for r in mine if r.get("resets_held") is not None), None)
+        held = db.execute("SELECT taken_at,value FROM credits WHERE sub=? AND kind='resets' ORDER BY taken_at", (sub,)).fetchall()
+        if count is not None and (not held or held[-1][1] != count):
+            db.execute("INSERT INTO credits(taken_at,sub,kind,value) VALUES(?,?,'resets',?)", (stamp, sub, count))
+            held.append((stamp, count))
+        since = get_setting(db, "resets_to:" + sub) or ""
+        series, names = {}, {}
+        for t, window, rem, due in db.execute(
+                "SELECT taken_at,window,remaining,resets_at FROM samples WHERE sub=? AND taken_at>=? ORDER BY taken_at, rowid", (sub, since)):
+            series.setdefault(window, []).append((t, rem, due))
+        for window, got in series.items():
+            # Hours-long windows refill all day; that is no history worth reading.
+            # Two readings at one time are two pools filed under one old name.
+            if "시간" in window or len({g[0] for g in got}) < len(got) * 0.9:
+                continue
+            for e in find_resets(got, held, switched):
+                db.execute("INSERT OR IGNORE INTO resets(at,sub,window,account,before,after,due,kind) VALUES(?,?,?,?,?,?,?,?)",
+                           (e["at"], sub, window, account if since else None, e["before"], e["after"], e["due"], e["kind"]))
+            names[window] = got[-2][0] if len(got) > 1 else got[0][0]
+        if names:
+            # Start next time from the last reading that already had one after it.
+            set_setting(db, "resets_to:" + sub, min(names.values()))
+    db.execute("DELETE FROM resets WHERE at < datetime('now','-180 days')")
+    db.commit()
+
+
+def reset_history(db, sub, account=None, limit=30):
+    """Newest first; windows that refilled together are one entry."""
+    events = []
+    for at, window, before, after, due, kind in db.execute(
+            "SELECT at,window,before,after,due,kind FROM resets WHERE sub=? AND (account IS NULL OR account=?) "
+            "ORDER BY at DESC, length(window), window", (sub, account)):
+        part = {"window": window, "before": before, "after": after}
+        if events and events[-1]["at"] == at:
+            events[-1]["parts"].append(part)
+        elif len(events) == limit:
+            break
+        else:
+            events.append({"at": at, "due": due, "kind": kind, "parts": [part]})
+    return events
+
+
+def short_when(at):
+    """"오늘 08:24", "12-24(목) 03:35"."""
+    at = datetime.datetime.fromisoformat(at)
+    if at.date() == now.date() - datetime.timedelta(days=1):
+        return L("어제 ", "yesterday ") + f"{at:%H:%M}"
+    return fmt_reset(at)[0]
+
+
+def reset_row(e):
+    kind = {"due": L("정기", "on schedule"), "early": L("조기", "early"),
+            "credit": L("리셋권", "reset used"), "part": L("일부", "partial")}[e["kind"]]
+    if e["kind"] in ("early", "credit") and e["due"]:
+        hours = (datetime.datetime.fromisoformat(e["due"]) - datetime.datetime.fromisoformat(e["at"])).total_seconds() / 3600
+        n = round(hours / 24) if hours >= 24 else round(hours)
+        if n > 0:
+            kind += L(f" {n}{'일' if hours >= 24 else '시간'} 빨리", f", {n}{'d' if hours >= 24 else 'h'} ahead")
+    figures = lambda p: f"{p['before']:.0f}% → {p['after']:.0f}%"
+    first = e["parts"][0]
+    pool = first["window"].rpartition(" · ")[0]
+    if LANG != "ko":
+        pool = pool.replace("Gemini 계열", "Gemini models").replace("Claude·GPT 계열", "Claude and GPT models")
+    return {"title": short_when(e["at"]), "when": f"{kind} · {figures(first)}", "soon": False,
+            "about": " / ".join(f"{p['window'].replace(' 창', '')} {figures(p)}" for p in e["parts"]) if len(e["parts"]) > 1 else pool}
 
 
 def record_samples(db, rows):
@@ -920,6 +1046,7 @@ def record_samples(db, rows):
         [(now.isoformat(timespec="seconds"), r["sub"], sample_key(r.get("pool"), w), w["remaining"],
           w["resets"].isoformat() if w.get("resets") else None)
          for r in rows for w in r["windows"]])
+    record_resets(db, rows)
     db.execute("DELETE FROM scanned WHERE mtime < ?", (time.time() - 30 * 86400,))
     db.execute("DELETE FROM samples WHERE taken_at < datetime('now','-30 days')")
     db.commit()
@@ -2404,6 +2531,7 @@ ICONS = {
     "STALE": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "UNKNOWN": '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>',
     # beside words
+    "history": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "reset": '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
     "pace": '<path d="M4.5 18a9 9 0 1 1 15 0M12 14l4-5"/>',
     "ends": '<path d="M6 3h12M6 21h12M7 3v3l5 6 5-6V3M7 21v-3l5-6 5 6v3"/>',
@@ -2576,6 +2704,8 @@ h1{font-size:14px;font-weight:700;margin:0}
 .fact i{font-style:normal;font-size:10px;color:var(--dim)}
 .fact .fi{display:flex;align-items:baseline;gap:5px}
 .fact .fr{flex-basis:100%;display:flex;justify-content:space-between;align-items:baseline;padding-left:1.5em}
+.fold{margin:3px 0 0 1.5em;font-size:11px;color:var(--dim)}.fold summary{cursor:pointer}
+.fold .fr{display:flex;justify-content:space-between;padding:2px 0;font-variant-numeric:tabular-nums}.fold i{font-style:normal}
 .fact .fr.soon i{color:var(--low,#e07a10);font-weight:600}
 .tok{margin-top:10px;padding-top:9px;border-top:1px solid var(--line)}
 .tok h3{margin:0 0 7px;font-size:10px;font-weight:700;letter-spacing:.06em;
@@ -2979,7 +3109,11 @@ def render_html(db, rows, consumers, path=None, interactive=False):
                      + (f'<b>{esc(f["value"])}</b>' if f["value"] else "")
                      + "".join(f'<span class="fi"><i>{esc(i["label"])}</i><b>{esc(i["value"])}</b></span>' for i in f["items"])
                      + "".join(f'<span class="fr{" soon" if r["soon"] else ""}" title="{esc(r["about"])}">{esc(r["title"])}<i>{esc(r["when"])}</i></span>'
-                               for r in f["rows"]) + "</div>")
+                               for r in ([] if f["fold"] else f["rows"])) + "</div>")
+            if f["fold"]:
+                p.append(f'<details class="fold"><summary>{L("리셋 이력", "Reset history")} · {esc(f["about"])}</summary>'
+                         + "".join(f'<div class="fr" title="{esc(r["about"])}">{esc(r["title"])}<i>{esc(r["when"])}</i></div>'
+                                   for r in f["rows"]) + "</details>")
         tv = token_view(db, sub, [w for r in group for w in r["windows"]])
         if tv:
             p.append(f'<div class="tok"><h3>{icon("bars")}{L("토큰 사용량 (이 컴퓨터 기록)", "Tokens (this machine)")}</h3>')

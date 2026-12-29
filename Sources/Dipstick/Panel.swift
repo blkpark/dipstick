@@ -269,12 +269,31 @@ struct WindowRow: View {
     }
 }
 
+/// Which cards show their reset history. Outside the views for the same reason
+/// as `Changes`: opening one resizes the list, and that may rebuild its rows.
+final class Unfolded: ObservableObject {
+    static let shared = Unfolded()
+    @Published private(set) var keys: Set<String> = []
+    var onChange: () -> Void = {}
+
+    func toggle(_ key: String) {
+        keys.formSymmetricDifference([key])
+        onChange()
+    }
+}
+
 /// A name on the left, its figures on the right, each under its own label.
 struct FactRow: View {
+    let key: String
     let fact: Fact
+    @ObservedObject private var unfolded = Unfolded.shared
+
+    private var folds: Bool { fact.fold == true }
+    private var open: Bool { unfolded.keys.contains(key) }
+    private var rows: ArraySlice<Fact.Row> { folds ? (open ? fact.rows.prefix(8) : []) : fact.rows[...] }
 
     private var symbol: String {
-        ["reset": "ticket", "card": "creditcard", "bars": "chart.bar"][fact.icon] ?? "info.circle"
+        ["reset": "ticket", "card": "creditcard", "bars": "chart.bar", "history": "clock.arrow.circlepath"][fact.icon] ?? "info.circle"
     }
 
     var body: some View {
@@ -287,6 +306,10 @@ struct FactRow: View {
                     Text(fact.value).font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(fact.rows.isEmpty ? .secondary : .primary)
                 }
+                if folds {
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 180 : 0)).padding(.leading, -6)
+                }
                 ForEach(fact.items, id: \.label) { item in
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(item.label).font(.system(size: 10)).foregroundStyle(.secondary)
@@ -296,7 +319,7 @@ struct FactRow: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            ForEach(Array(fact.rows.enumerated()), id: \.offset) { _, row in
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: 6) {
                     Text(row.title).font(.system(size: 10.5)).padding(.leading, 17)
                     Spacer(minLength: 6)
@@ -308,6 +331,8 @@ struct FactRow: View {
         }
         .contentShape(Rectangle())
         .help(fact.about)
+        .onTapGesture { if folds { unfolded.toggle(key) } }
+        .accessibilityAddTraits(folds ? .isButton : [])
     }
 }
 
@@ -366,9 +391,9 @@ struct SubscriptionBlock: View {
             // money decision, so they stay out of the pace pick entirely.
             if let facts = sub.facts {
                 let short = facts.filter { $0.items.isEmpty && $0.rows.isEmpty }
-                ForEach(facts.filter { !$0.items.isEmpty || !$0.rows.isEmpty }, id: \.title) { FactRow(fact: $0) }
+                ForEach(facts.filter { !$0.items.isEmpty || !$0.rows.isEmpty }, id: \.title) { FactRow(key: sub.key + $0.title, fact: $0) }
                 if !short.isEmpty {
-                    HStack(spacing: 16) { ForEach(short, id: \.title) { FactRow(fact: $0) } }
+                    HStack(spacing: 16) { ForEach(short, id: \.title) { FactRow(key: sub.key + $0.title, fact: $0) } }
                 }
             } else if let credits = sub.credits, let text = credits.text, !text.isEmpty {
                 Label(text, systemImage: "creditcard")

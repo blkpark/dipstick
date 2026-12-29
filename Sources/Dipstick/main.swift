@@ -56,6 +56,7 @@ struct Fact: Decodable {
     let icon: String, title: String, value: String, about: String
     let items: [Item]
     let rows: [Row]
+    let fold: Bool?         // rows show on a click
 }
 
 /// Sign-in state. `needed` means the figures are frozen until someone signs in.
@@ -494,6 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }()
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        Unfolded.shared.onChange = { [weak self] in self?.repaint() }
         item.button?.target = self
         item.button?.action = #selector(togglePanel)
         if alertsOn {
