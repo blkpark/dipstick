@@ -31,8 +31,8 @@ def kinds(*samples, **more):
 assert kinds((0, 5, 1), (2, 100, 169), (3, 99, 169)) == ["due"]
 early = [(0, 40, 100), (1, 100, 169), (2, 99, 169)]
 assert kinds(*early) == ["early"]
-assert kinds(*early, held=[(at(-5), 2), (at(1), 1)]) == ["credit"]
-assert kinds(*early, held=[(at(-5), 1), (at(1), 2)]) == ["early"], "a granted reset is not a used one"
+assert kinds(*early, used=[at(1)], counted=at(-5)) == ["credit"]
+assert kinds(*early, used=[at(-3)], counted=at(-5)) == ["auto"]
 assert kinds(*early, switched=at(1)) == [], "another account's meter"
 assert kinds((0, 0, 100), (1, 36, 100), (2, 35, 100)) == ["part"]
 assert kinds((0, 40, 100), (1, 100, 100), (2, 40, 100)) == [], "one odd answer"
@@ -68,4 +68,15 @@ assert len(dip.reset_history(db, "Codex Pro", dip.account_id("a@example.com"))) 
 assert len(dip.reset_history(db, "Codex Pro", dip.account_id("b@example.com"))) == 1
 fold = dip.facts(db, "Codex Pro", [dict(row, resets_held=None)])
 assert [f["fold"] for f in fold if f["icon"] == "history"] == [True], fold
+
+# Used, run out, granted, and another account: only the first is a use.
+day = lambda h: {"expires": t0 + datetime.timedelta(hours=h)}
+count = lambda h, *held, switched="": dip.count_held(db, "X", list(held), at(h), switched)["used"]
+assert count(0, day(5), day(50)) == []
+assert count(1, day(50)) == [at(1)]
+assert count(51) == [at(1)], "ran out"
+assert count(52, day(99), {"expires": None}) == [at(1)]
+assert count(53, day(99)) == [at(1), at(53)]
+assert count(54, switched=at(54)) == []
+assert dip.count_held(db, "Claude Max", None, at(1), "") == {}
 print("ok")

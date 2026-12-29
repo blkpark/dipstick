@@ -32,8 +32,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>Dipstick</string>
   <key>CFBundleIconFile</key><string>Dipstick</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.18.5</string>
-  <key>CFBundleVersion</key><string>49</string>
+  <key>CFBundleShortVersionString</key><string>0.18.6</string>
+  <key>CFBundleVersion</key><string>50</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <!-- menu bar only: no Dock icon, no app switcher entry -->
   <key>LSUIElement</key><true/>

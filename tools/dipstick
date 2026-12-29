@@ -929,12 +929,13 @@ def account_id(account):
     return hashlib.sha256(account.encode()).hexdigest()[:12] if account else None
 
 
-def find_resets(samples, held=(), switched=None):
+def find_resets(samples, used=(), counted=None, switched=None):
     """Refills in one window's [(taken_at, remaining, resets_at), ...], oldest first.
 
-    kind: "due" on schedule, "early" before it, "credit" early while a held reset
-    disappeared, "part" when the figure rose but the window neither filled nor
-    moved. No vendor says why it refilled early, so neither does this.
+    kind: "due" on schedule; before it, "credit" when a held reset was used at
+    that moment, "auto" when none was, "early" when nobody was counting them yet
+    (`counted` is since when); "part" when the figure rose but the window neither
+    filled nor moved.
 
     A rise counts only once the next reading agrees: a single odd answer from a
     server is not a reset. `switched` is when another account took the name over;
@@ -954,11 +955,27 @@ def find_resets(samples, held=(), switched=None):
         elif not full and not moved:
             kind = "part"
         else:
-            # The count is noted a moment apart from the figure.
-            near = [n for t, n in held if t <= t0][-1:] + [n for t, n in held if t0 < t <= t1]
-            kind = "credit" if len(near) > 1 and near[-1] < near[0] else "early"
+            kind = ("credit" if any(t0 < u <= t1 for u in used) else
+                    "auto" if counted and counted <= t0 else "early")
         found.append({"at": t1, "before": before, "after": after, "due": due, "kind": kind})
     return found
+
+
+def count_held(db, sub, held, stamp, switched):
+    """Note when a held reset is used: one gone that had not run out.
+    Returns {since, expires, used}; {} for a vendor that lists none."""
+    seen = json.loads(get_setting(db, "held:" + sub) or "{}")
+    if held is None:
+        return seen
+    if not seen or switched == stamp:
+        seen = {"since": stamp, "expires": [], "used": []}
+    else:
+        lasting = [e for e in seen["expires"] if not e or e > stamp]
+        if len(held) < len(lasting):
+            seen["used"] = seen["used"][-9:] + [stamp]
+    seen["expires"] = [r["expires"].isoformat(timespec="seconds") if r.get("expires") else None for r in held]
+    set_setting(db, "held:" + sub, json.dumps(seen))
+    return seen
 
 
 def record_resets(db, rows):
@@ -971,11 +988,8 @@ def record_resets(db, rows):
         if account and account != known:
             switched = stamp if known else ""
             set_setting(db, "account:" + sub, account + "@" + switched)
-        count = next((len(r["resets_held"]) for r in mine if r.get("resets_held") is not None), None)
-        held = db.execute("SELECT taken_at,value FROM credits WHERE sub=? AND kind='resets' ORDER BY taken_at", (sub,)).fetchall()
-        if count is not None and (not held or held[-1][1] != count):
-            db.execute("INSERT INTO credits(taken_at,sub,kind,value) VALUES(?,?,'resets',?)", (stamp, sub, count))
-            held.append((stamp, count))
+        held = count_held(db, sub, next((r["resets_held"] for r in mine if r.get("resets_held") is not None), None),
+                          stamp, switched)
         since = get_setting(db, "resets_to:" + sub) or ""
         series, names = {}, {}
         for t, window, rem, due in db.execute(
@@ -986,7 +1000,7 @@ def record_resets(db, rows):
             # Two readings at one time are two pools filed under one old name.
             if "시간" in window or len({g[0] for g in got}) < len(got) * 0.9:
                 continue
-            for e in find_resets(got, held, switched):
+            for e in find_resets(got, held.get("used", ()), held.get("since"), switched):
                 db.execute("INSERT OR IGNORE INTO resets(at,sub,window,account,before,after,due,kind) VALUES(?,?,?,?,?,?,?,?)",
                            (e["at"], sub, window, account if since else None, e["before"], e["after"], e["due"], e["kind"]))
             names[window] = got[-2][0] if len(got) > 1 else got[0][0]
@@ -1023,8 +1037,8 @@ def short_when(at):
 
 def reset_row(e):
     kind = {"due": L("정기", "on schedule"), "early": L("조기", "early"),
-            "credit": L("리셋권", "reset used"), "part": L("일부", "partial")}[e["kind"]]
-    if e["kind"] in ("early", "credit") and e["due"]:
+            "auto": L("자동", "automatic"), "credit": L("리셋권 사용", "reset used"), "part": L("일부", "partial")}[e["kind"]]
+    if e["kind"] in ("early", "auto") and e["due"]:
         hours = (datetime.datetime.fromisoformat(e["due"]) - datetime.datetime.fromisoformat(e["at"])).total_seconds() / 3600
         n = round(hours / 24) if hours >= 24 else round(hours)
         if n > 0:
@@ -1034,8 +1048,11 @@ def reset_row(e):
     pool = first["window"].rpartition(" · ")[0]
     if LANG != "ko":
         pool = pool.replace("Gemini 계열", "Gemini models").replace("Claude·GPT 계열", "Claude and GPT models")
+    about = " / ".join(f"{p['window'].replace(' 창', '')} {figures(p)}" for p in e["parts"]) if len(e["parts"]) > 1 else pool
+    if e["kind"] == "early":
+        about = "\n".join(filter(None, [about, L("리셋권을 썼는지 확인할 기록 없음", "no record of whether a held reset was used")]))
     return {"title": short_when(e["at"]), "when": f"{kind} · {figures(first)}", "soon": False,
-            "about": " / ".join(f"{p['window'].replace(' 창', '')} {figures(p)}" for p in e["parts"]) if len(e["parts"]) > 1 else pool}
+            "about": about, "used": e["kind"] == "credit"}
 
 
 def record_samples(db, rows):

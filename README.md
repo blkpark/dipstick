@@ -351,11 +351,13 @@ usage reading. dipstick only shows them; using one is up to you, in Codex under
 
 **Last reset** shows when the weekly limit last refilled and how often it has.
 Click it for the list: when, how full it was, and whether it came on schedule or
-early, and by how many days. The panel lists the latest eight, the dashboard all of
+early, and by how many days. An early one is marked "reset used" when a held reset
+was spent at that moment and "automatic" when none was. The panel lists the latest eight, the dashboard all of
 them. dipstick finds these in its own readings, so the list
 starts with what it already recorded and is kept for 180 days. Vendors do not say
 why a limit refilled early, for everyone or for one account, so dipstick does not
-guess; "reset used" appears only when a held reset disappeared at that moment.
+guess. A plain "early" is one with no count of held resets to compare: found from
+before dipstick kept one, or from a vendor that gives none.
 
 ## Tokens
 

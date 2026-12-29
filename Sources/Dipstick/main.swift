@@ -52,7 +52,7 @@ struct Subscription: Decodable {
 /// Resets held, credits, free tokens: a title with a value, figures or rows.
 struct Fact: Decodable {
     struct Item: Decodable { let label: String, value: String }
-    struct Row: Decodable { let title: String, about: String, when: String, soon: Bool }
+    struct Row: Decodable { let title: String, about: String, when: String, soon: Bool, used: Bool? }
     let icon: String, title: String, value: String, about: String
     let items: [Item]
     let rows: [Row]

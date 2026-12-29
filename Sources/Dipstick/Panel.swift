@@ -323,6 +323,9 @@ struct FactRow: View {
                 HStack(spacing: 6) {
                     Text(row.title).font(.system(size: 10.5)).padding(.leading, 17)
                     Spacer(minLength: 6)
+                    if row.used == true {
+                        Image(systemName: "ticket.fill").font(.system(size: 9)).foregroundStyle(Color.accentColor)
+                    }
                     Text(row.when).font(.system(size: 10, weight: row.soon ? .semibold : .regular).monospacedDigit())
                         .foregroundStyle(row.soon ? Color.orange : .secondary)
                 }
